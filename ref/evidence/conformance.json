@@ -1,0 +1,78 @@
+{
+ "profile": "v42-census",
+ "classes_run": {
+  "T1": "pass, static analysis; 8 alternatives unresolved and excluded",
+  "T2": "pass, one wire type; 113 prefixes; the R14-violating decoder is caught",
+  "T3": "pass, 13 fixtures, 600 random sequences, oracle agreement; a loose checker is caught",
+  "T4": "pass, 6 laws, 800 cases; the depth-by-addition model is caught",
+  "T5": "pass, 5 lattice laws, 800 programs, 0 noninterference failures; the implicit-flow witness leaks under a checker that ignores the pc label",
+  "T6": "pass, 300 random DAGs, 0 cut-off failures; the push scheduler glitches 47 times",
+  "T7": "pass, 12 fixtures; two implementations by one author - I2 unmet",
+  "T11": "pass, kernel progress and preservation: 298,930 terms enumerated, 9,218 well typed, 0 stuck, 0 type changes; the loose relations are refuted by their named terms",
+  "T13": "pass, surface census (governance: decides no guarantee): 48 attributes, 42 parameter keys, every attribute traced to a chapter; 20 driang defects found and fixed on the first run (F5)"
+ },
+ "guarantees_partially_covered": [
+  "S1",
+  "S2",
+  "S3",
+  "S4",
+  "S5'",
+  "S9'",
+  "S13",
+  "S14"
+ ],
+ "guarantees_uncovered": [
+  "S6'",
+  "S7'",
+  "S8''",
+  "S10",
+  "S11",
+  "S12",
+  "S15",
+  "S16"
+ ],
+ "findings": [
+  {
+   "id": "F1",
+   "found_by": "T1",
+   "finding": "the leading-token law was false for the expression class: every precedence level inherits unary's optional prefix, so six productions shared '-' and 'not'",
+   "amended": "A.8.1 declares the precedence chain; the law now reads 'injective between constructs, with a chain's members one construct'",
+   "rule": "I4 - the document was corrected, not the tool"
+  },
+  {
+   "id": "F2",
+   "found_by": "T7",
+   "finding": "the canonical encoding was never specified: K1-K6 said what is normalised, nothing said how it is spelled, so two implementations disagreed on all 12 fixtures",
+   "amended": "K7 added to section 61.3: a normative UTF-8 grammar, ordering, and factor format",
+   "rule": "I4"
+  },
+  {
+   "id": "F5",
+   "found_by": "T13 (census)",
+   "finding": "twenty of forty-eight attributes in Appendix C.1 had no traceable chapter - nineteen rows cited nothing at all, and one row packed two attributes into a single cell - so traceability's claim of section-by-section coverage was false for two fifths of the language's vocabulary",
+   "amended": "each attribute now cites the chapter that defines it, chosen by evidence (mention count, excluding the ledger chapter) rather than by guess, and the merged row was split; the corrected count is the declared budget",
+   "rule": "I4"
+  },
+  {
+   "id": "F4",
+   "found_by": "T11 (kernel)",
+   "finding": "naive substitution made preservation false: `let x = true in lam x:Nat. x` has type Nat->Nat and stepped to a term of type Bool->Bool; sixteen preservation failures, all of the same shape",
+   "amended": "Q.2 states capture-avoiding substitution as normative text, with the fresh-name rule and the type-preservation requirement on renaming; the term is fixture T11/kern-003",
+   "rule": "I4"
+  },
+  {
+   "id": "H2",
+   "found_by": "T5 (harness)",
+   "finding": "the label checker re-initialised the control-context label on every recursive call, so it accepted exactly the implicit-flow programs the rule exists to reject; the first T5 report showed noninterference failures with no explanation",
+   "amended": "nothing - the environment label is threaded through the recursion now; the witness program is written down in t5_labels.implicit_flow_witness() so it cannot silently disappear again",
+   "rule": "n/a"
+  },
+  {
+   "id": "H1",
+   "found_by": "T2 (harness)",
+   "finding": "the first T2 harness modelled the payload as a whole buffer rather than a frame in a stream, and produced four false failures (trailing bytes, refused-but-correct payloads)",
+   "amended": "nothing - the harness was wrong; recorded because a suite that blames the implementation for its own model is the failure mode that discredits conformance work",
+   "rule": "n/a"
+  }
+ ]
+}

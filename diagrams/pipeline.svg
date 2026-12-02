@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 430" width="940" height="430" role="img" aria-label="Compiler phases inside the production system">
+<style>
+  .t{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#16181d}
+  .h{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#16181d;font-weight:650;font-size:12.5px}
+  .m{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#40474f;font-size:11.5px}
+  .lbl{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#5c6370;font-size:11px;letter-spacing:.04em}
+  .band{fill:#f4f6f8;stroke:#d7dce3;stroke-width:1.3}
+  .prod{fill:#eef3f7;stroke:#b9cede;stroke-width:1.4}
+  .arrow{stroke:#8b95a1;stroke-width:1.5;fill:none}
+</style>
+<defs><marker id="b" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="#8b95a1"/></marker></defs>
+<rect class="prod" x="18" y="44" width="904" height="316" rx="9"/>
+<text class="lbl" x="34" y="64">PRODUCTION SERVICE · resolve · verify deps · build · test · sign · publish — never on the live traffic path</text>
+<rect class="band" x="34" y="78" width="212" height="266" rx="7"/>
+<text class="h" x="46" y="98">1  Surface</text>
+<text class="m" x="46" y="122">lex + layout parse</text>
+<text class="m" x="46" y="142">desugar to canonical AST</text>
+<text class="m" x="46" y="162">module graph + names</text>
+<text class="m" x="46" y="182">interface hashes</text>
+<text class="m" x="46" y="216" fill="#5c6370">output: resolved AST</text>
+<rect class="band" x="258" y="78" width="330" height="266" rx="7"/>
+<text class="h" x="270" y="98">2  Analysis</text>
+<text class="m" x="270" y="122">5   type inference</text>
+<text class="m" x="270" y="142">6   unit inference</text>
+<text class="m" x="270" y="162">7   refinement elaboration</text>
+<text class="m" x="270" y="182">8   borrow + linearity</text>
+<text class="m" x="270" y="202">9   effects · capability · flow</text>
+<text class="m" x="270" y="222">10  reactivity + cycle check</text>
+<text class="m" x="270" y="242">11  relation stratification</text>
+<text class="m" x="270" y="262">12  protocol check + projection</text>
+<text class="m" x="270" y="296" fill="#5c6370">output: typed IR + obligations</text>
+<rect class="band" x="600" y="78" width="146" height="266" rx="7"/>
+<text class="h" x="612" y="98">3  Lower</text>
+<text class="m" x="612" y="122">13  typed IR</text>
+<text class="m" x="612" y="142">14  autodiff · @zk ·</text>
+<text class="m" x="612" y="158">     @gpu lowering</text>
+<text class="m" x="612" y="178">15  optimize +</text>
+<text class="m" x="612" y="194">     code splitting</text>
+<text class="m" x="612" y="214">16  partition</text>
+<text class="m" x="612" y="248" fill="#5c6370">output: per-target IR</text>
+<rect class="band" x="758" y="78" width="148" height="266" rx="7"/>
+<text class="h" x="770" y="98">4  Emit</text>
+<text class="m" x="770" y="122">17  codegen</text>
+<text class="m" x="770" y="142">JS · WASM</text>
+<text class="m" x="770" y="158">WGSL · HTML</text>
+<text class="m" x="770" y="178">SQL · manifests</text>
+<text class="m" x="770" y="198">symbol manifest</text>
+<text class="m" x="770" y="232" fill="#5c6370">→ signing service</text>
+<text class="m" x="770" y="248" fill="#5c6370">→ registry</text>
+<path class="arrow" d="M246,211 L256,211" marker-end="url(#b)"/>
+<path class="arrow" d="M588,211 L598,211" marker-end="url(#b)"/>
+<path class="arrow" d="M746,211 L756,211" marker-end="url(#b)"/>
+<text class="m" x="34" y="388">Determinism: same source, same flags, same dependency hashes ⇒ byte-identical artifacts, so an independent party can rebuild and compare.</text>
+<text class="m" x="34" y="406">Every pass reports source spans that survive desugaring; an error located in generated code is a compiler defect, not a user error.</text>
+</svg>

@@ -1,0 +1,44 @@
+{
+ "class": "T11",
+ "tag": "run",
+ "verdict": "PASS",
+ "size_bound": 6,
+ "terms_enumerated": 298930,
+ "well_typed_closed_terms": 9218,
+ "progress_failures": 0,
+ "preservation_failures": 0,
+ "failures": [],
+ "loose_witness": {
+  "term": "('pred', ('true',))",
+  "loose_type": "('Nat',)",
+  "correct_relation": "rejects it",
+  "outcome": "stuck"
+ },
+ "loose_witnesses": [
+  {
+   "term": "('pred', ('true',))",
+   "loose_type": "('Nat',)",
+   "correct_relation": "rejects it",
+   "outcome": "stuck"
+  },
+  {
+   "term": "('iszero', ('unit',))",
+   "loose_type": "('Bool',)",
+   "correct_relation": "rejects it",
+   "outcome": "stuck"
+  },
+  {
+   "term": "('if', ('zero',), ('true',))",
+   "loose_type": "('Bool',)",
+   "correct_relation": "rejects it",
+   "outcome": "stuck"
+  },
+  {
+   "term": "('cond', ('zero',), ('unit',), ('unit',))",
+   "loose_type": "('Unit',)",
+   "correct_relation": "rejects it",
+   "outcome": "stuck"
+  }
+ ],
+ "limits": "a kernel fragment: no linearity, no effects, no labels, no units, no recursion; exhaustion to size 6, not a proof; elaboration from source to kernel is not checked"
+}

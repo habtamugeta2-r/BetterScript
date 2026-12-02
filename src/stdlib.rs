@@ -1,0 +1,1474 @@
+use crate::canon::sha256_hex;
+use crate::diagnostic::{BsError, BsResult};
+use crate::eval::Runtime;
+use crate::units::parse_unit;
+use crate::value::{format_float, AuditRecord, CapToken, Env, StoreData, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+fn native(
+    name: &str,
+    caps: &[&str],
+    f: impl Fn(Vec<Value>, &mut Runtime) -> BsResult<Value> + 'static,
+) -> Value {
+    Value::NativeFn {
+        name: name.to_string(),
+        required_caps: caps.iter().map(|s| s.to_string()).collect(),
+        func: Rc::new(f),
+    }
+}
+
+pub fn install_prelude(env: &Rc<RefCell<Env>>) {
+    let mut e = env.borrow_mut();
+
+    // Console output (F-501: blocks Secret<T> at runtime too!)
+    e.define(
+        "print".into(),
+        native("print", &["Console"], |args, rt| {
+            for a in &args {
+                if a.contains_secret() {
+                    return Err(BsError::new(
+                        "F-501",
+                        "Secret<T> cannot be printed to Console without declassify()",
+                    ));
+                }
+            }
+            let s = args
+                .iter()
+                .map(|a| a.display_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            rt.emit_stdout(&s, false);
+            Ok(Value::UnitLit)
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "println".into(),
+        native("println", &["Console"], |args, rt| {
+            for a in &args {
+                if a.contains_secret() {
+                    return Err(BsError::new(
+                        "F-501",
+                        "Secret<T> cannot be printed to Console without declassify()",
+                    ));
+                }
+            }
+            let s = args
+                .iter()
+                .map(|a| a.display_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            rt.emit_stdout(&s, true);
+            Ok(Value::UnitLit)
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "eprintln".into(),
+        native("eprintln", &["Console"], |args, _| {
+            for a in &args {
+                if a.contains_secret() {
+                    return Err(BsError::new(
+                        "F-501",
+                        "Secret<T> cannot be logged without declassify()",
+                    ));
+                }
+            }
+            let s = args
+                .iter()
+                .map(|a| a.display_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            eprintln!("{}", s);
+            Ok(Value::UnitLit)
+        }),
+        false,
+        false,
+    );
+
+    // Core functions
+    e.define(
+        "len".into(),
+        native("len", &[], |args, _| {
+            let v = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "len() expects 1 argument"))?;
+            let n = match v {
+                Value::Str(s) => s.chars().count() as i64,
+                Value::Bytes(b) => b.len() as i64,
+                Value::List(l) => l.borrow().len() as i64,
+                Value::Set(s) => s.borrow().len() as i64,
+                Value::Map(m) => m.borrow().len() as i64,
+                Value::Store(st) => st.borrow().rows.len() as i64,
+                Value::Tuple(t) => t.len() as i64,
+                other => {
+                    return Err(BsError::new(
+                        "T-214",
+                        format!("len() unsupported on {}", other.type_name()),
+                    ))
+                }
+            };
+            Ok(Value::Int(n))
+        }),
+        false,
+        false,
+    );
+
+    e.define(
+        "range".into(),
+        native("range", &[], |args, _| {
+            let (start, end) = match args.as_slice() {
+                [Value::Int(e)] => (0, *e),
+                [Value::Int(s), Value::Int(e)] => (*s, *e),
+                _ => return Err(BsError::new("R-101", "range() expects (end) or (start, end)")),
+            };
+            Ok(Value::List(Rc::new(RefCell::new(
+                (start..end).map(Value::Int).collect(),
+            ))))
+        }),
+        false,
+        false,
+    );
+
+    e.define(
+        "str".into(),
+        native("str", &[], |args, _| {
+            let v = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "str() expects 1 argument"))?;
+            Ok(Value::Str(v.display_str()))
+        }),
+        false,
+        false,
+    );
+
+    e.define(
+        "int".into(),
+        native("int", &[], |args, _| {
+            let v = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "int() expects 1 argument"))?;
+            match v {
+                Value::Int(i) => Ok(Value::Int(*i)),
+                Value::Float(f) => Ok(Value::Int(*f as i64)),
+                Value::Bool(b) => Ok(Value::Int(if *b { 1 } else { 0 })),
+                Value::Str(s) => s
+                    .trim()
+                    .parse::<i64>()
+                    .map(Value::Int)
+                    .map_err(|_| BsError::new("R-102", format!("cannot parse '{}' as int", s))),
+                other => Err(BsError::new(
+                    "T-214",
+                    format!("cannot convert {} to int", other.type_name()),
+                )),
+            }
+        }),
+        false,
+        false,
+    );
+
+    e.define(
+        "float".into(),
+        native("float", &[], |args, _| {
+            let v = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "float() expects 1 argument"))?;
+            match v {
+                Value::Int(i) => Ok(Value::Float(*i as f64)),
+                Value::Float(f) => Ok(Value::Float(*f)),
+                Value::Quantity { val, .. } => Ok(Value::Float(*val)),
+                Value::Str(s) => s
+                    .trim()
+                    .parse::<f64>()
+                    .map(Value::Float)
+                    .map_err(|_| BsError::new("R-102", format!("cannot parse '{}' as float", s))),
+                other => Err(BsError::new(
+                    "T-214",
+                    format!("cannot convert {} to float", other.type_name()),
+                )),
+            }
+        }),
+        false,
+        false,
+    );
+
+    e.define(
+        "type_of".into(),
+        native("type_of", &[], |args, _| {
+            let v = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "type_of() expects 1 argument"))?;
+            Ok(Value::Str(v.type_name()))
+        }),
+        false,
+        false,
+    );
+
+    e.define(
+        "assert".into(),
+        native("assert", &[], |args, _| {
+            let cond = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "assert() expects condition"))?;
+            if !cond.is_truthy()? {
+                let msg = args
+                    .get(1)
+                    .map(|v| v.display_str())
+                    .unwrap_or_else(|| "assertion failed".to_string());
+                return Err(BsError::new("R-109", msg));
+            }
+            Ok(Value::UnitLit)
+        }),
+        false,
+        false,
+    );
+
+    e.define(
+        "expect".into(),
+        native("expect", &[], |args, _| {
+            let cond = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "expect() expects condition"))?;
+            if !cond.is_truthy()? {
+                let msg = args
+                    .get(1)
+                    .map(|v| v.display_str())
+                    .unwrap_or_else(|| "expectation failed".to_string());
+                return Err(BsError::new("TEST-FAIL", msg));
+            }
+            Ok(Value::UnitLit)
+        }),
+        false,
+        false,
+    );
+
+    e.define(
+        "expect_eq".into(),
+        native("expect_eq", &[], |args, _| {
+            if args.len() < 2 {
+                return Err(BsError::new("R-101", "expect_eq() expects 2 arguments"));
+            }
+            if args[0] != args[1] {
+                return Err(BsError::new(
+                    "TEST-FAIL",
+                    format!(
+                        "expected {} == {}",
+                        args[0].display_repr(),
+                        args[1].display_repr()
+                    ),
+                ));
+            }
+            Ok(Value::UnitLit)
+        }),
+        false,
+        false,
+    );
+
+    // Language constructors: Option, Result, Secret, Linear, Set, Stream, Color, grad, query
+    e.define("None".into(), Value::Option(None), false, false);
+    e.define(
+        "Some".into(),
+        native("Some", &[], |args, _| {
+            Ok(Value::Option(Some(Box::new(
+                args.into_iter().next().unwrap_or(Value::UnitLit),
+            ))))
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "Ok".into(),
+        native("Ok", &[], |args, _| {
+            Ok(Value::Result(Ok(Box::new(
+                args.into_iter().next().unwrap_or(Value::UnitLit),
+            ))))
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "Err".into(),
+        native("Err", &[], |args, _| {
+            Ok(Value::Result(Err(Box::new(
+                args.into_iter().next().unwrap_or(Value::UnitLit),
+            ))))
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "Secret".into(),
+        native("Secret", &[], |args, _| {
+            let v = args.into_iter().next().unwrap_or(Value::UnitLit);
+            Ok(Value::Secret(Box::new(v)))
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "Linear".into(),
+        native("Linear", &[], |args, _| {
+            let v = args.into_iter().next().unwrap_or(Value::UnitLit);
+            Ok(Value::Linear(Box::new(v), Rc::new(RefCell::new(false))))
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "Set".into(),
+        native("Set", &[], |args, _| {
+            let items = if let Some(Value::List(l)) = args.first() {
+                let mut dedup = Vec::new();
+                for it in l.borrow().iter() {
+                    if !dedup.contains(it) {
+                        dedup.push(it.clone());
+                    }
+                }
+                dedup
+            } else {
+                args
+            };
+            Ok(Value::Set(Rc::new(RefCell::new(items))))
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "Stream".into(),
+        native("Stream", &[], |args, _| {
+            let items = match args.into_iter().next() {
+                Some(Value::List(l)) => l.borrow().clone(),
+                Some(other) => vec![other],
+                None => Vec::new(),
+            };
+            Ok(Value::Stream(items))
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "Table".into(),
+        native("Table", &[], |_, _| {
+            Ok(Value::Store(Rc::new(RefCell::new(StoreData::new(100)))))
+        }),
+        false,
+        false,
+    );
+    e.define(
+        "grad".into(),
+        native("grad", &[], |args, _| {
+            let target = args
+                .into_iter()
+                .next()
+                .ok_or_else(|| BsError::new("R-101", "grad(fn) expects a function"))?;
+            let Value::Closure { params, body, .. } = target else {
+                return Err(BsError::new("T-214", "grad() requires a pure function"));
+            };
+            let pnames: Vec<String> = params.into_iter().map(|p| p.name).collect();
+            Ok(native("grad_fn", &[], move |call_args, _| {
+                crate::autodiff::compute_gradient(&pnames, &body, &call_args)
+            }))
+        }),
+        false,
+        false,
+    );
+
+    // Color constructors
+    for space in ["oklch", "oklab", "srgb", "p3"] {
+        let sp = space.to_string();
+        e.define(
+            space.into(),
+            native(space, &[], move |args, _| {
+                let parts: Vec<String> = args.iter().map(|a| a.display_str()).collect();
+                Ok(Value::Color(format!("{}({})", sp, parts.join(" "))))
+            }),
+            false,
+            false,
+        );
+    }
+
+    // Standard capability & utility namespaces
+    e.define("Console".into(), build_console_module(), false, false);
+    e.define("Fs".into(), build_fs_module("Fs"), false, false);
+    e.define("Files".into(), build_fs_module("Files"), false, false);
+    e.define("Env".into(), build_env_module(), false, false);
+    e.define("Process".into(), build_process_module(), false, false);
+    e.define("Clock".into(), build_clock_module(), false, false);
+    e.define("Random".into(), build_random_module(), false, false);
+    e.define("Net".into(), build_net_module(), false, false);
+    e.define("Storage".into(), build_storage_module(), false, false);
+    e.define("Audit".into(), build_audit_module(), false, false);
+    e.define("Security".into(), build_security_module(), false, false);
+    e.define("Identity".into(), build_identity_module(), false, false);
+    e.define("uid".into(), build_uid_module(), false, false);
+    e.define("Math".into(), build_math_module(), false, false);
+    e.define("Json".into(), build_json_module(), false, false);
+    e.define("Path".into(), build_path_module(), false, false);
+    e.define("Collation".into(), build_collation_module(), false, false);
+    e.define("fmt".into(), build_fmt_module(), false, false);
+    e.define("Test".into(), build_test_module(), false, false);
+}
+
+pub fn load_std_module(spec: &str) -> Option<Value> {
+    match spec {
+        "std/io" | "std/console" => Some(build_console_module()),
+        "std/fs" | "std/files" => Some(build_fs_module("Fs")),
+        "std/env" => Some(build_env_module()),
+        "std/process" => Some(build_process_module()),
+        "std/time" | "std/clock" => Some(build_clock_module()),
+        "std/random" => Some(build_random_module()),
+        "std/net" | "std/http" => Some(build_net_module()),
+        "std/storage" => Some(build_storage_module()),
+        "std/security" => Some(build_security_module()),
+        "std/math" => Some(build_math_module()),
+        "std/json" => Some(build_json_module()),
+        "std/path" => Some(build_path_module()),
+        "std/str" => Some(build_str_module()),
+        "std/list" => Some(build_list_module()),
+        "std/collections" => Some(build_collections_module()),
+        "std/spatial" => Some(build_spatial_module()),
+        "std/web" => Some(build_web_module()),
+        "std/ai" => Some(build_ai_module()),
+        "std/test" => Some(build_test_module()),
+        "std/product" => Some(build_product_module()),
+        "std/deploy" => Some(build_deploy_module()),
+        _ => None,
+    }
+}
+
+fn build_console_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "log".into(),
+        native("Console.log", &["Console"], |args, rt| {
+            for a in &args {
+                if a.contains_secret() {
+                    return Err(BsError::new(
+                        "F-501",
+                        "Secret<T> cannot flow to Console.log",
+                    ));
+                }
+            }
+            let s = args
+                .iter()
+                .map(|a| a.display_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            rt.emit_stdout(&s, true);
+            Ok(Value::UnitLit)
+        }),
+    );
+    m.insert(
+        "read_line".into(),
+        native("Console.read_line", &["Console"], |args, _| {
+            if let Some(prompt) = args.first() {
+                use std::io::Write;
+                print!("{}", prompt.display_str());
+                let _ = std::io::stdout().flush();
+            }
+            let mut line = String::new();
+            match std::io::stdin().read_line(&mut line) {
+                Ok(_) => Ok(Value::Result(Ok(Box::new(Value::Str(
+                    line.trim_end_matches(&['\r', '\n'][..]).to_string(),
+                ))))),
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_fs_module(cap: &'static str) -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "read_text".into(),
+        native("Fs.read_text", &[cap], |args, _| {
+            let path = match args.first() {
+                Some(Value::Str(p)) => p,
+                _ => return Err(BsError::new("R-101", "read_text(path) expects string path")),
+            };
+            match std::fs::read_to_string(path) {
+                Ok(s) => Ok(Value::Result(Ok(Box::new(Value::Str(s))))),
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
+    m.insert(
+        "write_text".into(),
+        native("Fs.write_text", &[cap], |args, _| {
+            let (path, content) = match args.as_slice() {
+                [Value::Str(p), Value::Str(c)] => (p, c),
+                _ => {
+                    return Err(BsError::new(
+                        "R-101",
+                        "write_text(path, content) expects strings",
+                    ))
+                }
+            };
+            match std::fs::write(path, content) {
+                Ok(()) => Ok(Value::Result(Ok(Box::new(Value::UnitLit)))),
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
+    m.insert(
+        "exists".into(),
+        native("Fs.exists", &[cap], |args, _| {
+            let path = match args.first() {
+                Some(Value::Str(p)) => p,
+                _ => return Err(BsError::new("R-101", "exists(path) expects string path")),
+            };
+            Ok(Value::Bool(std::path::Path::new(path).exists()))
+        }),
+    );
+    m.insert(
+        "list_dir".into(),
+        native("Fs.list_dir", &[cap], |args, _| {
+            let path = match args.first() {
+                Some(Value::Str(p)) => p.as_str(),
+                None => ".",
+                _ => return Err(BsError::new("R-101", "list_dir(path) expects string path")),
+            };
+            match std::fs::read_dir(path) {
+                Ok(entries) => {
+                    let mut out = Vec::new();
+                    for ent in entries.flatten() {
+                        out.push(Value::Str(ent.file_name().to_string_lossy().to_string()));
+                    }
+                    out.sort_by(|a, b| a.display_str().cmp(&b.display_str()));
+                    Ok(Value::Result(Ok(Box::new(Value::List(Rc::new(
+                        RefCell::new(out),
+                    ))))))
+                }
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
+    m.insert(
+        "mkdir".into(),
+        native("Fs.mkdir", &[cap], |args, _| {
+            let path = match args.first() {
+                Some(Value::Str(p)) => p,
+                _ => return Err(BsError::new("R-101", "mkdir(path) expects string path")),
+            };
+            match std::fs::create_dir_all(path) {
+                Ok(()) => Ok(Value::Result(Ok(Box::new(Value::UnitLit)))),
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
+    m.insert(
+        "remove".into(),
+        native("Fs.remove", &[cap], |args, _| {
+            let path = match args.first() {
+                Some(Value::Str(p)) => p,
+                _ => return Err(BsError::new("R-101", "remove(path) expects string path")),
+            };
+            let p = std::path::Path::new(path);
+            let res = if p.is_dir() {
+                std::fs::remove_dir_all(p)
+            } else {
+                std::fs::remove_file(p)
+            };
+            match res {
+                Ok(()) => Ok(Value::Result(Ok(Box::new(Value::UnitLit)))),
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_env_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "get".into(),
+        native("Env.get", &["Env"], |args, _| {
+            let key = match args.first() {
+                Some(Value::Str(k)) => k,
+                _ => return Err(BsError::new("R-101", "Env.get(key) expects string key")),
+            };
+            match std::env::var(key) {
+                Ok(v) => Ok(Value::Option(Some(Box::new(Value::Str(v))))),
+                Err(_) => Ok(Value::Option(None)),
+            }
+        }),
+    );
+    m.insert(
+        "args".into(),
+        native("Env.args", &["Env"], |_, rt| {
+            let items: Vec<Value> = rt.script_args.iter().cloned().map(Value::Str).collect();
+            Ok(Value::List(Rc::new(RefCell::new(items))))
+        }),
+    );
+    m.insert(
+        "cwd".into(),
+        native("Env.cwd", &["Env"], |_, _| {
+            let p = std::env::current_dir()
+                .map(|d| d.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ".".to_string());
+            Ok(Value::Str(p))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_process_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "run".into(),
+        native("Process.run", &["Process"], |args, _| {
+            let cmd = match args.first() {
+                Some(Value::Str(c)) => c,
+                _ => return Err(BsError::new("R-101", "Process.run(cmd, [args]) expects command")),
+            };
+            let mut command = std::process::Command::new(cmd);
+            if let Some(Value::List(arg_list)) = args.get(1) {
+                for a in arg_list.borrow().iter() {
+                    command.arg(a.display_str());
+                }
+            }
+            match command.output() {
+                Ok(out) => {
+                    let mut fields = HashMap::new();
+                    fields.insert(
+                        "status".into(),
+                        Value::Int(out.status.code().unwrap_or(-1) as i64),
+                    );
+                    fields.insert("ok".into(), Value::Bool(out.status.success()));
+                    fields.insert(
+                        "stdout".into(),
+                        Value::Str(String::from_utf8_lossy(&out.stdout).to_string()),
+                    );
+                    fields.insert(
+                        "stderr".into(),
+                        Value::Str(String::from_utf8_lossy(&out.stderr).to_string()),
+                    );
+                    Ok(Value::Result(Ok(Box::new(Value::Struct {
+                        name: "ProcessOutput".into(),
+                        fields: Rc::new(RefCell::new(fields)),
+                    }))))
+                }
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
+    m.insert(
+        "exit".into(),
+        native("Process.exit", &["Process"], |args, _| {
+            let code = match args.first() {
+                Some(Value::Int(c)) => *c as i32,
+                None => 0,
+                _ => 1,
+            };
+            std::process::exit(code);
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_clock_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "now_ms".into(),
+        native("Clock.now_ms", &["Clock"], |_, _| {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            Ok(Value::Int(ms))
+        }),
+    );
+    m.insert(
+        "now_s".into(),
+        native("Clock.now_s", &["Clock"], |_, _| {
+            let s = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            Ok(Value::Quantity {
+                val: s,
+                unit: parse_unit("s")?,
+            })
+        }),
+    );
+    m.insert(
+        "sleep".into(),
+        native("Clock.sleep", &["Clock"], |args, _| {
+            let ms = match args.first() {
+                Some(Value::Int(n)) => (*n).max(0) as u64,
+                Some(Value::Quantity { val, unit }) if unit.is_time() => {
+                    ((*val * unit.scale * 1000.0).max(0.0)) as u64
+                }
+                _ => return Err(BsError::new("R-101", "Clock.sleep expects duration or ms")),
+            };
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            Ok(Value::UnitLit)
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_random_module() -> Value {
+    let seed = Rc::new(RefCell::new(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64 ^ 0x9E3779B97F4A7C15)
+            .unwrap_or(0xCAFEBABEDEADBEEF),
+    ));
+    let mut m = HashMap::new();
+    let s1 = seed.clone();
+    m.insert(
+        "seed".into(),
+        native("Random.seed", &["Random"], move |args, _| {
+            let v = match args.first() {
+                Some(Value::Int(n)) => *n as u64,
+                _ => return Err(BsError::new("R-101", "Random.seed(int) expects integer")),
+            };
+            *s1.borrow_mut() = if v == 0 { 1 } else { v };
+            Ok(Value::UnitLit)
+        }),
+    );
+    let s2 = seed.clone();
+    m.insert(
+        "float".into(),
+        native("Random.float", &["Random"], move |_, _| {
+            let mut x = *s2.borrow();
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *s2.borrow_mut() = x;
+            Ok(Value::Float((x as f64) / (u64::MAX as f64)))
+        }),
+    );
+    let s3 = seed;
+    m.insert(
+        "range".into(),
+        native("Random.range", &["Random"], move |args, _| {
+            if args.len() < 2 {
+                return Err(BsError::new("R-101", "Random.range(min, max) expects 2 args"));
+            }
+            let mut x = *s3.borrow();
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *s3.borrow_mut() = x;
+            let t = (x as f64) / (u64::MAX as f64);
+            match (&args[0], &args[1]) {
+                (Value::Int(a), Value::Int(b)) => {
+                    let span = (b - a).max(1);
+                    Ok(Value::Int(a + ((t * (span as f64)) as i64).min(span - 1)))
+                }
+                (
+                    Value::Quantity { val: v1, unit: u1 },
+                    Value::Quantity { val: v2, unit: u2 },
+                ) => {
+                    if !u1.compatible_with(u2) {
+                        return Err(BsError::new("T-214", "dimension mismatch in Random.range"));
+                    }
+                    let v2_in_u1 = *v2 * (u2.scale / u1.scale);
+                    Ok(Value::Quantity {
+                        val: v1 + t * (v2_in_u1 - v1),
+                        unit: u1.clone(),
+                    })
+                }
+                _ => {
+                    let a = args[0].as_f64()?;
+                    let b = args[1].as_f64()?;
+                    Ok(Value::Float(a + t * (b - a)))
+                }
+            }
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_net_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "get".into(),
+        native("Net.get", &["Net"], |args, _| {
+            let url = args.first().map(|v| v.display_str()).unwrap_or_default();
+            Ok(Value::Result(Err(Box::new(Value::Str(format!(
+                "NetError.Offline: Net.get({}) requires a 'handle Net with ...:' handler",
+                url
+            ))))))
+        }),
+    );
+    m.insert(
+        "deny".into(),
+        native("Net.deny", &[], |_, _| {
+            let mut m = HashMap::new();
+            m.insert(
+                "get".into(),
+                native("Net.deny.get", &[], |_, _| {
+                    Err(BsError::new("E-403", "CapabilityDenied: Net is denied by handler"))
+                }),
+            );
+            Ok(Value::Module(Rc::new(m)))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_storage_module() -> Value {
+    let mut m = HashMap::new();
+    let mut cap_mod = HashMap::new();
+    cap_mod.insert(
+        "scoped".into(),
+        native("Storage.cap.scoped", &["Storage"], |args, rt| {
+            let scope = args.first().map(|v| v.display_str());
+            let id = rt.next_cap_id();
+            Ok(Value::Cap(CapToken {
+                id,
+                cap_name: "Storage".into(),
+                scope,
+                quota_bytes: None,
+                ttl_s: None,
+                delegate_to: None,
+                parent_id: None,
+            }))
+        }),
+    );
+    m.insert("cap".into(), Value::Module(Rc::new(cap_mod)));
+    m.insert(
+        "durability".into(),
+        native("Storage.durability", &["Storage"], |_, _| {
+            Ok(Value::Str("local-ephemeral".into()))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_audit_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "append".into(),
+        native("Audit.append", &["Audit"], |args, rt| {
+            let detail = args.iter().map(|a| a.display_str()).collect::<Vec<_>>().join(" ");
+            rt.audit_log.push(AuditRecord {
+                kind: "Audit.append".into(),
+                detail,
+            });
+            Ok(Value::UnitLit)
+        }),
+    );
+    m.insert(
+        "records".into(),
+        native("Audit.records", &["Audit"], |_, rt| {
+            let items = rt
+                .audit_log
+                .iter()
+                .map(|r| Value::Str(format!("[{}] {}", r.kind, r.detail)))
+                .collect();
+            Ok(Value::List(Rc::new(RefCell::new(items))))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_security_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "profile".into(),
+        native("Security.profile", &[], |args, _| {
+            let name = args
+                .first()
+                .map(|v| v.display_str())
+                .unwrap_or_else(|| "web-2026".into());
+            let mut fields = HashMap::new();
+            fields.insert("name".into(), Value::Str(name));
+            fields.insert("kem".into(), Value::Str("X25519+ML-KEM-768".into()));
+            fields.insert("sig".into(), Value::Str("Ed25519+ML-DSA-65".into()));
+            fields.insert("hash".into(), Value::Str("SHA-256".into()));
+            Ok(Value::Struct {
+                name: "SecurityProfile".into(),
+                fields: Rc::new(RefCell::new(fields)),
+            })
+        }),
+    );
+    m.insert(
+        "hash_of".into(),
+        native("Security.hash_of", &[], |args, _| {
+            let v = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "hash_of(val) expects 1 arg"))?;
+            Ok(Value::Str(sha256_hex(v.display_repr().as_bytes())))
+        }),
+    );
+    m.insert(
+        "constant_time_eq".into(),
+        native("Security.constant_time_eq", &[], |args, _| {
+            if args.len() < 2 {
+                return Err(BsError::new("R-101", "constant_time_eq expects 2 args"));
+            }
+            let a = args[0].display_str();
+            let b = args[1].display_str();
+            let ab = a.as_bytes();
+            let bb = b.as_bytes();
+            let mut diff = ab.len() ^ bb.len();
+            for i in 0..ab.len().min(bb.len()) {
+                diff |= (ab[i] ^ bb[i]) as usize;
+            }
+            Ok(Value::Bool(diff == 0))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_identity_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "new_did".into(),
+        native("Identity.new_did", &["Identity"], |args, rt| {
+            let seed = args.first().map(|v| v.display_str()).unwrap_or_else(|| format!("{}", rt.next_cap_id()));
+            let digest = sha256_hex(seed.as_bytes());
+            Ok(Value::Str(format!("did:bs:{}", &digest[..16])))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_uid_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "new".into(),
+        native("uid.new", &["Identity"], |args, rt| {
+            let tag = args
+                .first()
+                .map(|v| v.display_str())
+                .unwrap_or_else(|| "Item".into());
+            let seq = rt.next_cap_id();
+            let h = sha256_hex(format!("{}:{}", tag, seq).as_bytes());
+            let prefix: String = tag.to_lowercase().chars().take(3).collect();
+            Ok(Value::Uid {
+                tag,
+                id: format!("{}_{}", prefix, &h[..12]),
+            })
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_math_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert("pi".into(), Value::Float(std::f64::consts::PI));
+    m.insert("e".into(), Value::Float(std::f64::consts::E));
+    m.insert("tau".into(), Value::Float(std::f64::consts::TAU));
+
+    for (name, func) in [
+        ("sin", f64::sin as fn(f64) -> f64),
+        ("cos", f64::cos),
+        ("tan", f64::tan),
+        ("sqrt", f64::sqrt),
+        ("abs", f64::abs),
+        ("floor", f64::floor),
+        ("ceil", f64::ceil),
+        ("round", f64::round),
+        ("ln", f64::ln),
+        ("log10", f64::log10),
+        ("exp", f64::exp),
+    ] {
+        let fname = format!("Math.{}", name);
+        m.insert(
+            name.into(),
+            native(&fname, &[], move |args, _| {
+                let v = args
+                    .first()
+                    .ok_or_else(|| BsError::new("R-101", "math fn expects 1 arg"))?;
+                match v {
+                    Value::Quantity { val, unit }
+                        if matches!(name, "sin" | "cos" | "tan") =>
+                    {
+                        if unit.is_angle() {
+                            Ok(Value::Float(func(*val * unit.scale)))
+                        } else {
+                            Err(BsError::new(
+                                "T-214",
+                                format!("{} requires angle unit (rad or deg)", name),
+                            ))
+                        }
+                    }
+                    Value::Quantity { val, unit } if name == "abs" => Ok(Value::Quantity {
+                        val: func(*val),
+                        unit: unit.clone(),
+                    }),
+                    Value::Quantity { val, unit } if name == "sqrt" => {
+                        let mut dims = unit.dims;
+                        for d in &mut dims {
+                            *d /= 2;
+                        }
+                        let mut new_u = unit.clone();
+                        new_u.dims = dims;
+                        new_u.label = crate::units::Unit::canonical_label(&dims, new_u.currency_tag.as_deref());
+                        new_u.scale = 1.0;
+                        let canonical = (*val * unit.scale).sqrt();
+                        if new_u.is_dimensionless() {
+                            Ok(Value::Float(canonical))
+                        } else {
+                            Ok(Value::Quantity {
+                                val: canonical,
+                                unit: new_u,
+                            })
+                        }
+                    }
+                    other => Ok(Value::Float(func(other.as_f64()?))),
+                }
+            }),
+        );
+    }
+    m.insert(
+        "min".into(),
+        native("Math.min", &[], |args, _| {
+            if args.len() < 2 {
+                return Err(BsError::new("R-101", "Math.min expects 2 args"));
+            }
+            Ok(if args[0].as_f64()? <= args[1].as_f64()? {
+                args[0].clone()
+            } else {
+                args[1].clone()
+            })
+        }),
+    );
+    m.insert(
+        "max".into(),
+        native("Math.max", &[], |args, _| {
+            if args.len() < 2 {
+                return Err(BsError::new("R-101", "Math.max expects 2 args"));
+            }
+            Ok(if args[0].as_f64()? >= args[1].as_f64()? {
+                args[0].clone()
+            } else {
+                args[1].clone()
+            })
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_json_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "stringify".into(),
+        native("Json.stringify", &[], |args, _| {
+            let v = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "Json.stringify expects 1 arg"))?;
+            if v.contains_secret() {
+                return Err(BsError::new(
+                    "F-501",
+                    "Secret<T> cannot be serialized to public JSON",
+                ));
+            }
+            Ok(Value::Str(to_json(v)))
+        }),
+    );
+    m.insert(
+        "parse".into(),
+        native("Json.parse", &[], |args, _| {
+            let s = match args.first() {
+                Some(Value::Str(s)) => s.as_str(),
+                _ => return Err(BsError::new("R-101", "Json.parse expects string")),
+            };
+            match parse_json(s) {
+                Ok(v) => Ok(Value::Result(Ok(Box::new(v)))),
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e))))),
+            }
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_path_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "join".into(),
+        native("Path.join", &[], |args, _| {
+            let mut pb = std::path::PathBuf::new();
+            for a in args {
+                pb.push(a.display_str());
+            }
+            Ok(Value::Str(pb.to_string_lossy().to_string()))
+        }),
+    );
+    m.insert(
+        "basename".into(),
+        native("Path.basename", &[], |args, _| {
+            let p = args.first().map(|v| v.display_str()).unwrap_or_default();
+            let b = std::path::Path::new(&p)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            Ok(Value::Str(b))
+        }),
+    );
+    m.insert(
+        "dirname".into(),
+        native("Path.dirname", &[], |args, _| {
+            let p = args.first().map(|v| v.display_str()).unwrap_or_default();
+            let d = std::path::Path::new(&p)
+                .parent()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            Ok(Value::Str(d))
+        }),
+    );
+    m.insert(
+        "ext".into(),
+        native("Path.ext", &[], |args, _| {
+            let p = args.first().map(|v| v.display_str()).unwrap_or_default();
+            let e = std::path::Path::new(&p)
+                .extension()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            Ok(Value::Str(e))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_str_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "split".into(),
+        native("str.split", &[], |args, _| {
+            let (s, sep) = match args.as_slice() {
+                [Value::Str(s), Value::Str(sep)] => (s, sep),
+                _ => return Err(BsError::new("R-101", "split(s, sep) expects 2 strings")),
+            };
+            let parts = s
+                .split(sep.as_str())
+                .map(|x| Value::Str(x.to_string()))
+                .collect();
+            Ok(Value::List(Rc::new(RefCell::new(parts))))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_list_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "sort".into(),
+        native("list.sort", &[], |args, _| {
+            let Some(Value::List(l)) = args.first() else {
+                return Err(BsError::new("R-101", "list.sort(xs) expects List"));
+            };
+            let mut items = l.borrow().clone();
+            items.sort_by(|a, b| a.display_str().cmp(&b.display_str()));
+            Ok(Value::List(Rc::new(RefCell::new(items))))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_collections_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "Set".into(),
+        native("std/collections.Set", &[], |args, _| {
+            Ok(Value::Set(Rc::new(RefCell::new(args))))
+        }),
+    );
+    m.insert(
+        "Table".into(),
+        native("std/collections.Table", &[], |_, _| {
+            Ok(Value::Store(Rc::new(RefCell::new(StoreData::new(100)))))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_spatial_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "dot".into(),
+        native("std/spatial.dot", &[], |args, _| {
+            let (Some(Value::List(a)), Some(Value::List(b))) = (args.first(), args.get(1)) else {
+                return Err(BsError::new("R-101", "dot(v1, v2) expects two vectors"));
+            };
+            let va = a.borrow();
+            let vb = b.borrow();
+            let mut sum = 0.0;
+            for (x, y) in va.iter().zip(vb.iter()) {
+                sum += x.as_f64().unwrap_or(0.0) * y.as_f64().unwrap_or(0.0);
+            }
+            Ok(Value::Float(sum))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_collation_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "codepoint".into(),
+        native("Collation.codepoint", &[], |args, _| {
+            if args.len() < 2 {
+                return Err(BsError::new("R-101", "Collation.codepoint(a, b) expects 2 strings"));
+            }
+            let ord = args[0].display_str().cmp(&args[1].display_str());
+            Ok(Value::Int(match ord {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            }))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_fmt_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "num".into(),
+        native("fmt.num", &[], |args, _| {
+            let v = args.first().map(|v| v.display_str()).unwrap_or_default();
+            Ok(Value::Str(v))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_web_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert("Collation".into(), build_collation_module());
+    m.insert("fmt".into(), build_fmt_module());
+    Value::Module(Rc::new(m))
+}
+
+fn build_ai_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "stub".into(),
+        native("std/ai.stub", &["Npu"], |args, _| {
+            Ok(Value::Result(Ok(Box::new(
+                args.into_iter().next().unwrap_or(Value::UnitLit),
+            ))))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_test_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "expect".into(),
+        native("std/test.expect", &[], |args, _| {
+            let cond = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "expect(cond)"))?;
+            if !cond.is_truthy()? {
+                return Err(BsError::new("TEST-FAIL", "expectation failed"));
+            }
+            Ok(Value::UnitLit)
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn build_product_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert("canon_version".into(), Value::Int(3));
+    Value::Module(Rc::new(m))
+}
+
+fn build_deploy_module() -> Value {
+    let mut m = HashMap::new();
+    m.insert(
+        "publish".into(),
+        native("std/deploy.publish", &["Deploy"], |_, _| {
+            Ok(Value::Result(Ok(Box::new(Value::Str("published".into())))))
+        }),
+    );
+    Value::Module(Rc::new(m))
+}
+
+fn to_json(v: &Value) -> String {
+    match v {
+        Value::UnitLit | Value::Option(None) => "null".into(),
+        Value::Option(Some(x)) => to_json(x),
+        Value::Bool(b) => b.to_string(),
+        Value::Int(i) => i.to_string(),
+        Value::Float(f) => format_float(*f),
+        Value::Quantity { val, unit } => format!("\"{}{}\"", format_float(*val), unit),
+        Value::Str(s) => format!("{:?}", s),
+        Value::Uid { id, .. } => format!("{:?}", id),
+        Value::Char(c) => format!("{:?}", c.to_string()),
+        Value::List(l) => {
+            let items: Vec<String> = l.borrow().iter().map(to_json).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Map(m) => {
+            let items: Vec<String> = m
+                .borrow()
+                .iter()
+                .map(|(k, v)| format!("{:?}: {}", k.display_str(), to_json(v)))
+                .collect();
+            format!("{{{}}}", items.join(", "))
+        }
+        Value::Struct { fields, .. } => {
+            let f = fields.borrow();
+            let mut keys: Vec<_> = f.keys().cloned().collect();
+            keys.sort();
+            let items: Vec<String> = keys
+                .into_iter()
+                .map(|k| format!("{:?}: {}", k, to_json(&f[&k])))
+                .collect();
+            format!("{{{}}}", items.join(", "))
+        }
+        other => format!("{:?}", other.display_str()),
+    }
+}
+
+fn parse_json(s: &str) -> Result<Value, String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut pos = 0usize;
+    let val = parse_json_val(&chars, &mut pos)?;
+    skip_ws(&chars, &mut pos);
+    if pos != chars.len() {
+        return Err("unexpected trailing characters in JSON".into());
+    }
+    Ok(val)
+}
+
+fn skip_ws(chars: &[char], pos: &mut usize) {
+    while *pos < chars.len() && chars[*pos].is_whitespace() {
+        *pos += 1;
+    }
+}
+
+fn parse_json_val(chars: &[char], pos: &mut usize) -> Result<Value, String> {
+    skip_ws(chars, pos);
+    if *pos >= chars.len() {
+        return Err("unexpected end of JSON".into());
+    }
+    match chars[*pos] {
+        '{' => {
+            *pos += 1;
+            let mut entries = Vec::new();
+            skip_ws(chars, pos);
+            if *pos < chars.len() && chars[*pos] == '}' {
+                *pos += 1;
+                return Ok(Value::Map(Rc::new(RefCell::new(entries))));
+            }
+            loop {
+                skip_ws(chars, pos);
+                let key = parse_json_str(chars, pos)?;
+                skip_ws(chars, pos);
+                if *pos >= chars.len() || chars[*pos] != ':' {
+                    return Err("expected ':' in JSON object".into());
+                }
+                *pos += 1;
+                let val = parse_json_val(chars, pos)?;
+                entries.push((Value::Str(key), val));
+                skip_ws(chars, pos);
+                if *pos < chars.len() && chars[*pos] == ',' {
+                    *pos += 1;
+                } else if *pos < chars.len() && chars[*pos] == '}' {
+                    *pos += 1;
+                    break;
+                } else {
+                    return Err("expected ',' or '}' in JSON object".into());
+                }
+            }
+            Ok(Value::Map(Rc::new(RefCell::new(entries))))
+        }
+        '[' => {
+            *pos += 1;
+            let mut items = Vec::new();
+            skip_ws(chars, pos);
+            if *pos < chars.len() && chars[*pos] == ']' {
+                *pos += 1;
+                return Ok(Value::List(Rc::new(RefCell::new(items))));
+            }
+            loop {
+                items.push(parse_json_val(chars, pos)?);
+                skip_ws(chars, pos);
+                if *pos < chars.len() && chars[*pos] == ',' {
+                    *pos += 1;
+                } else if *pos < chars.len() && chars[*pos] == ']' {
+                    *pos += 1;
+                    break;
+                } else {
+                    return Err("expected ',' or ']' in JSON array".into());
+                }
+            }
+            Ok(Value::List(Rc::new(RefCell::new(items))))
+        }
+        '"' => Ok(Value::Str(parse_json_str(chars, pos)?)),
+        't' if chars[*pos..].starts_with(&['t', 'r', 'u', 'e']) => {
+            *pos += 4;
+            Ok(Value::Bool(true))
+        }
+        'f' if chars[*pos..].starts_with(&['f', 'a', 'l', 's', 'e']) => {
+            *pos += 5;
+            Ok(Value::Bool(false))
+        }
+        'n' if chars[*pos..].starts_with(&['n', 'u', 'l', 'l']) => {
+            *pos += 4;
+            Ok(Value::Option(None))
+        }
+        c if c == '-' || c.is_ascii_digit() => {
+            let start = *pos;
+            if chars[*pos] == '-' {
+                *pos += 1;
+            }
+            while *pos < chars.len()
+                && (chars[*pos].is_ascii_digit()
+                    || matches!(chars[*pos], '.' | 'e' | 'E' | '+' | '-'))
+            {
+                *pos += 1;
+            }
+            let num: String = chars[start..*pos].iter().collect();
+            if num.contains('.') || num.contains('e') || num.contains('E') {
+                num.parse::<f64>()
+                    .map(Value::Float)
+                    .map_err(|_| format!("invalid JSON number '{}'", num))
+            } else {
+                num.parse::<i64>()
+                    .map(Value::Int)
+                    .map_err(|_| format!("invalid JSON int '{}'", num))
+            }
+        }
+        other => Err(format!("unexpected JSON token '{}'", other)),
+    }
+}
+
+fn parse_json_str(chars: &[char], pos: &mut usize) -> Result<String, String> {
+    if *pos >= chars.len() || chars[*pos] != '"' {
+        return Err("expected JSON string".into());
+    }
+    *pos += 1;
+    let mut out = String::new();
+    while *pos < chars.len() {
+        let c = chars[*pos];
+        *pos += 1;
+        if c == '"' {
+            return Ok(out);
+        }
+        if c == '\\' {
+            if *pos >= chars.len() {
+                return Err("unterminated JSON escape".into());
+            }
+            let esc = chars[*pos];
+            *pos += 1;
+            match esc {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                other => out.push(other),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Err("unterminated JSON string".into())
+}

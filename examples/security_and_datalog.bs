@@ -1,0 +1,38 @@
+# Security, Information Flow, Capability Delegation, Datalog & Autodiff
+# Run with: bs run examples/security_and_datalog.bs
+
+# 1. Information flow & audited declassification
+fn publish_summary(token: Secret<str>) -> str uses { Audit }:
+    let safe_tag = declassify(token, to: Public, reason: "redacted prefix")
+    "Token prefix: {safe_tag}"
+
+let secret_key = Secret("sk_live_9876")
+println(publish_summary(secret_key))
+println("Audit entries recorded: {Audit.records().len}")
+
+# 2. Capability attenuation, delegation & transitive revocation
+let root_cap = Storage.cap.scoped("/projects/orbital")
+let child_cap = root_cap.attenuate(3600s)
+let delegated = child_cap.delegate("did:bs:contractor_01")
+println("Delegated ok: {delegated.use_scoped().is_ok()}")
+root_cap.revoke(child_cap)
+
+# 3. Stratified Datalog transitive support query
+rel anchored(parent: str, child: str):
+    false
+
+rel supports(a, b) :- anchored(a, b)
+rel supports(a, c) :- supports(a, b), anchored(b, c)
+
+anchored.assert("base", "pillar")
+anchored.assert("pillar", "beam")
+anchored.assert("beam", "roof")
+println("Supported by base: {query(|x| supports(\"base\", x))}")
+
+# 4. Dimensional Automatic Differentiation (@diff + grad)
+@diff
+fn potential_energy(x: m) -> m^2:
+    0.5 * x * x + 2m * x
+
+let d_dx = grad(potential_energy)
+println("d/dx at 3m = {d_dx(3m)}")

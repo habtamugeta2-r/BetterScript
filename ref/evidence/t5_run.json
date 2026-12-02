@@ -1,0 +1,33 @@
+{
+ "class": "T5",
+ "tag": "run",
+ "verdict": "PASS",
+ "lattice_laws": 5,
+ "programs": 800,
+ "accepted": 87,
+ "rejected": 313,
+ "noninterference_failures": 0,
+ "leaks_from_ignoring_implicit_flows": 1,
+ "witnesses": [],
+ "implicit_flow_witness": {
+  "program": "if h { out = lo } ; observe out",
+  "labels": {
+   "h": "secret",
+   "lo": "public",
+   "out": "public"
+  },
+  "sound_checker": "rejects: assignment to out (public) carries secret",
+  "checker_ignoring_implicit_flows": "accepts",
+  "public_observations": [
+   [
+    7
+   ],
+   [
+    0
+   ]
+  ],
+  "leaks": true
+ },
+ "failures": [],
+ "limits": "four-point lattice, straight-line arithmetic, one branch; no principals, no declassification facts, no downgrading audit trail - only the tier-naming rule"
+}

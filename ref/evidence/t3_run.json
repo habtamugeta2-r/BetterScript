@@ -1,0 +1,11 @@
+{
+ "class": "T3",
+ "tag": "run",
+ "verdict": "PASS",
+ "fixtures": 13,
+ "random_sequences": 600,
+ "disagreements": 0,
+ "loose_checker_caught": 2,
+ "failures": [],
+ "limits": "no lifetimes or regions; one variable namespace; linearity modelled as must-drop-once; five rules, not the full 18-class corpus of section 68.4"
+}

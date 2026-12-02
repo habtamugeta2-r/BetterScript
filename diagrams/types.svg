@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 360" width="900" height="360" role="img" aria-label="The four stratified type-system layers and their fallbacks">
+<style>
+  .t{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#16181d}
+  .h{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#16181d;font-weight:650}
+  .m{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#5c6370;font-size:11.5px}
+  .box{fill:#ffffff;stroke:#c9d1da;stroke-width:1.4}
+  .l4{fill:#f6f0e8;stroke:#d8c3a5}
+  .l3{fill:#eef3f7;stroke:#b9cede}
+  .l2{fill:#edf4ee;stroke:#b8d3c0}
+  .l1{fill:#f3f4f7;stroke:#c9d1da}
+  .fb{fill:#fbfbfa;stroke:#d7dce3;stroke-dasharray:4 3}
+  .arrow{stroke:#8b95a1;stroke-width:1.4;fill:none}
+</style>
+<defs><marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="#8b95a1"/></marker></defs>
+<text class="h" x="40" y="30" font-size="15">Four layers, one checker</text>
+<text class="m" x="40" y="50">Each layer uses a different decision procedure, and degrades to the next rather than failing.</text>
+<rect class="box l4" x="40" y="68" width="600" height="54" rx="7"/>
+<text class="h" x="56" y="90" font-size="13">L4  Effect · flow · protocol</text>
+<text class="m" x="56" y="108">rows, label lattice, session types — decidable with declared approximations</text>
+<rect class="fb" x="668" y="68" width="192" height="54" rx="7"/>
+<text class="m" x="682" y="90">fallback</text>
+<text class="t" x="682" y="108" font-size="12">runtime enforcement</text>
+<rect class="box l3" x="40" y="136" width="600" height="54" rx="7"/>
+<text class="h" x="56" y="158" font-size="13">L3  Refinements</text>
+<text class="m" x="56" y="176">predicates over a decidable fragment; SMT discharge with a timeout</text>
+<rect class="fb" x="668" y="136" width="192" height="54" rx="7"/>
+<text class="m" x="682" y="158">fallback</text>
+<text class="t" x="682" y="176" font-size="12">generated validator</text>
+<rect class="box l2" x="40" y="204" width="600" height="54" rx="7"/>
+<text class="h" x="56" y="226" font-size="13">L2  Dimensions</text>
+<text class="m" x="56" y="244">abelian-group exponent vectors; linear arithmetic only</text>
+<rect class="fb" x="668" y="204" width="192" height="54" rx="7"/>
+<text class="m" x="682" y="226">fallback</text>
+<text class="t" x="682" y="244" font-size="12">explicit conversion</text>
+<rect class="box l1" x="40" y="272" width="600" height="54" rx="7"/>
+<text class="h" x="56" y="294" font-size="13">L1  Core types</text>
+<text class="m" x="56" y="312">Hindley–Milner inference with bidirectional checking</text>
+<rect class="fb" x="668" y="272" width="192" height="54" rx="7"/>
+<text class="m" x="682" y="294">fallback</text>
+<text class="t" x="682" y="312" font-size="12">requires annotation</text>
+<path class="arrow" d="M352,122 L352,132" marker-end="url(#a)"/>
+<path class="arrow" d="M352,190 L352,200" marker-end="url(#a)"/>
+<path class="arrow" d="M352,258 L352,268" marker-end="url(#a)"/>
+<text class="m" x="40" y="347">Invariants 5 and 11, operating inside the type system: what cannot be proved is checked, visibly.</text>
+</svg>

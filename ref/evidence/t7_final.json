@@ -1,0 +1,84 @@
+{
+ "check": "T7 canonical agreement and discrimination",
+ "run": "final",
+ "fixtures": 12,
+ "rows": [
+  {
+   "id": "block_a",
+   "fp_a": "61ec3c9e967144e9",
+   "fp_b": "61ec3c9e967144e9",
+   "agree": true
+  },
+  {
+   "id": "block_b",
+   "fp_a": "61ec3c9e967144e9",
+   "fp_b": "61ec3c9e967144e9",
+   "agree": true
+  },
+  {
+   "id": "unit_slash",
+   "fp_a": "feb59f02ff072635",
+   "fp_b": "feb59f02ff072635",
+   "agree": true
+  },
+  {
+   "id": "unit_middot",
+   "fp_a": "feb59f02ff072635",
+   "fp_b": "feb59f02ff072635",
+   "agree": true
+  },
+  {
+   "id": "unit_cm",
+   "fp_a": "0ab3f075ba2878e4",
+   "fp_b": "0ab3f075ba2878e4",
+   "agree": true
+  },
+  {
+   "id": "empty_row_a",
+   "fp_a": "1c66c8f8ec9bf191",
+   "fp_b": "1c66c8f8ec9bf191",
+   "agree": true
+  },
+  {
+   "id": "empty_row_b",
+   "fp_a": "1c66c8f8ec9bf191",
+   "fp_b": "1c66c8f8ec9bf191",
+   "agree": true
+  },
+  {
+   "id": "grant_a",
+   "fp_a": "5d95e3615d5438d5",
+   "fp_b": "5d95e3615d5438d5",
+   "agree": true
+  },
+  {
+   "id": "grant_b",
+   "fp_a": "5d95e3615d5438d5",
+   "fp_b": "5d95e3615d5438d5",
+   "agree": true
+  },
+  {
+   "id": "grant_rotated",
+   "fp_a": "cb2f4b9c9b52f8a1",
+   "fp_b": "cb2f4b9c9b52f8a1",
+   "agree": true
+  },
+  {
+   "id": "sealed_a",
+   "fp_a": "c2ecd8107f7ffdd1",
+   "fp_b": "c2ecd8107f7ffdd1",
+   "agree": true
+  },
+  {
+   "id": "sealed_b",
+   "fp_a": "dbab02d3432b47a4",
+   "fp_b": "dbab02d3432b47a4",
+   "agree": true
+  }
+ ],
+ "implementation_disagreements": [],
+ "same_as_failures": [],
+ "discrimination_failures": [],
+ "verdict": "PASS",
+ "limit": "both implementations are by one author: I2 (clean-room) is not satisfied, so this is a self-consistency run, not the independence run of section 69.1"
+}

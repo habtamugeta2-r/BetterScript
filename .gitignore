@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.pyo
+.preview/
+node_modules/
+.DS_Store
+*.log
+.venv/
+.vercel/
+dist/.vercel/
+t13_run.json
+web/node_modules/
+web/dist/
+web/.astro/
+target/
+Cargo.lock

@@ -1,0 +1,21 @@
+# Dimensional Units in BetterScript Scripts
+# Run with: bs run examples/units_physics.bs
+
+const gravity: m/s^2 = 9.81m/s^2
+
+let distance = 120m
+let duration = 12s
+let speed = distance / duration
+
+println("Distance: {distance} + 20cm = {distance + 20cm}")
+println("Speed: {speed}")
+
+let mass = 75kg
+let fall_time = 2.5s
+let velocity = gravity * fall_time
+let kinetic_energy = 0.5 * mass * (velocity * velocity)
+
+println("After {fall_time}: v = {velocity}, KE = {kinetic_energy.to(\"kJ\")}")
+
+let angle = 45deg
+println("cos(45deg) = {Math.cos(angle)}")

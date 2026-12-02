@@ -1,0 +1,89 @@
+# BetterScript Full-Stack Application Example: Spatial Studio
+# Check:       bs check examples/spatial_studio.bs
+# Build web:   bs build examples/spatial_studio.bs -o build/spatial
+# Fingerprint: bs fingerprint examples/spatial_studio.bs
+# Audit:       bs audit examples/spatial_studio.bs
+
+module spatial_studio
+
+type Scale = m where 0.2m <= self and self <= 3.0m
+type NonEmpty = str where self.len > 0
+
+@derive(Eq, Debug)
+enum Shape:
+    Cube
+    Sphere
+    Cylinder(radius: m, height: m)
+
+struct Block:
+    id: uid<Block>
+    name: NonEmpty
+    shape: Shape = Shape.Cube
+    scale: Scale = 1.0m
+
+tokens StudioTheme:
+    color:
+        canvas: oklch(14% 0.01 250)
+        ink: oklch(95% 0.01 250)
+        accent: oklch(65% 0.19 260)
+    space:
+        s2: 8px
+        s3: 16px
+    radius:
+        md: 8px
+
+mixin ActionButton(background: color = $color.accent):
+    pad: [$space.s2, $space.s3]
+    radius: $radius.md
+    bg: background
+    when :hover:
+        opacity: 0.9
+
+catalogue StudioMessages @locales: [en, de, pl]:
+    block_count(count: Nat): plural:
+        one -> "{count} block"
+        few -> "{count} blocks"
+        many -> "{count} blocks"
+        other -> "{count} blocks"
+
+session Approval(architect: did, regulator: did):
+    architect -> regulator:
+        Submit(design_hash: hash<Block>)
+    choice at regulator:
+        case Approve:
+            regulator -> architect:
+                Certified(design_hash: hash<Block>)
+        case Reject:
+            regulator -> architect:
+                Denied(reason: NonEmpty)
+
+export component SpatialStudio(project_name: NonEmpty = "Orbital Studio") uses { Identity }:
+    logic:
+        state smooth_blend: bool = true
+        derived blend_radius: m = if smooth_blend then 0.25m else 0m
+
+        fn add_cube() uses { Identity }:
+            let _id = uid.new("Block")
+    view:
+        main.studio label="Collaborative spatial studio":
+            header.toolbar:
+                h1.title "Orbital Studio"
+            box.workspace:
+                p "Ready to edit blocks."
+                button.primary "Add cube" on:click=add_cube
+    style using StudioTheme:
+        .studio:
+            layout: stack(vertical)
+            bg: $color.canvas
+            color: $color.ink
+        .primary:
+            use ActionButton()
+            color: $color.ink
+
+export product SpatialStudioProduct:
+    client:
+        entry: SpatialStudio
+        offline: cached
+    delivery:
+        integrity: signed
+        updates: atomic

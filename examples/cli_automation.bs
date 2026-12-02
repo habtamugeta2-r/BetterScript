@@ -1,0 +1,16 @@
+# File, Path, and Environment Scripting Automation
+# Run with: bs run examples/cli_automation.bs
+
+fn summarize_workspace() -> Result<(), str> uses { Fs, Env, Console }:
+    let cwd = Env.cwd()
+    let readme = Path.join(cwd, "README.md")
+    let has_readme = Fs.exists(readme)
+    println("Working dir: {cwd}")
+    println("README.md present: {has_readme}")
+    if has_readme:
+        let text = Fs.read_text(readme)?
+        let lines = text.lines()
+        println("README.md lines: {lines.len}")
+    Ok(())
+
+summarize_workspace().unwrap()

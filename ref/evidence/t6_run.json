@@ -1,0 +1,30 @@
+{
+ "class": "T6",
+ "tag": "run",
+ "verdict": "PASS",
+ "trials": 300,
+ "glitch_witnesses_from_buggy_scheduler": 47,
+ "cut_off_failures": 0,
+ "failures": [],
+ "buggy_scheduler_witnesses": [
+  [
+   "push scheduler returned a stale value at nodes",
+   [
+    11
+   ]
+  ],
+  [
+   "push scheduler returned a stale value at nodes",
+   [
+    9
+   ]
+  ],
+  [
+   "push scheduler returned a stale value at nodes",
+   [
+    9
+   ]
+  ]
+ ],
+ "limits": "models Ch. 23's ordering and cut-off rules over random DAGs; does not model async sources, effects, or cross-transaction replay"
+}

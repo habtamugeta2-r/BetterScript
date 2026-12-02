@@ -1,0 +1,37 @@
+# Data Modeling, Pattern Matching, Error Propagation, and JSON
+# Run with: bs run examples/data_script.bs
+
+enum Priority:
+    Low
+    Medium
+    High
+
+struct Task:
+    title: str
+    priority: Priority = Priority.Medium
+    estimate: min = 30min
+
+impl Task:
+    fn badge(self: &Self) -> str:
+        let tag = match self.priority:
+            case Priority.Low: "low"
+            case Priority.Medium: "med"
+            case Priority.High: "HIGH"
+        "[{tag}] {self.title} ({self.estimate})"
+
+fn parse_config(raw: str) -> Result<str, str>:
+    let data = Json.parse(raw)?
+    let name = data.get("project") ?? "unnamed"
+    Ok("Loaded project: {name}")
+
+let tasks = [
+    Task(title: "Write lexer", priority: Priority.High, estimate: 45min),
+    Task(title: "Add unit tests")
+]
+
+for t in tasks:
+    println(t.badge())
+
+match parse_config("\{\"project\": \"BetterScript\", \"version\": 1\}"):
+    case Ok(msg): println(msg)
+    case Err(e): println("Error: {e}")

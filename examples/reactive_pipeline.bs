@@ -1,0 +1,21 @@
+# Transactional Reactive Scripting
+# Run with: bs run examples/reactive_pipeline.bs
+
+state width: m = 2m
+state height: m = 3m
+
+derived area: m^2 = width * height
+derived summary: str = "{width} x {height} = {area}"
+
+effect on width, height:
+    println("  [commit] {summary}")
+
+println("Initial: {summary}")
+
+# Atomic transaction: `effect` fires once after both writes commit!
+println("Updating dimensions in transaction:")
+transaction:
+    width = 5m
+    height = 400cm
+
+println("After transaction: {summary}")

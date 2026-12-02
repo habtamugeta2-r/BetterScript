@@ -1,0 +1,440 @@
+use betterscript::canon::compute_contract_fingerprints;
+use betterscript::checker::{check_program, extract_docs};
+use betterscript::diagnostic::BsError;
+use betterscript::eval::Runtime;
+use betterscript::fmt::format_source;
+use betterscript::lexer::Lexer;
+use betterscript::parser::Parser;
+use betterscript::repl::run_repl;
+use betterscript::web_codegen::build_web_bundle;
+use betterscript::{run_source, run_tests_in_source};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process;
+
+fn print_help() {
+    println!(
+        "BetterScript (bs) — Unified Compiler, Type Checker & Runtime\n\n\
+         USAGE:\n\
+         \x20 bs                         Start interactive REPL\n\
+         \x20 bs run <file.bs> [args]    Check and execute a BetterScript file\n\
+         \x20 bs <file.bs> [args]        Shorthand for 'bs run <file.bs>'\n\
+         \x20 bs check <file.bs>         Run full static checker (types, units, refinements, ownership, flow, a11y, sessions, Datalog)\n\
+         \x20 bs build <file.bs> [-o d]  Compile components/tokens/product to HTML5 + CSS + JS + manifest\n\
+         \x20 bs test [path]             Run 'test' and 'property' blocks\n\
+         \x20 bs fmt [--check] <file.bs> Format canonically (zero-config, idempotent)\n\
+         \x20 bs fingerprint <file.bs>   Compute K1–K7 canonical forms & SHA-256 fingerprints\n\
+         \x20 bs audit <file.bs>         Print Authority Map, Sink Inventory & Boundary Validators\n\
+         \x20 bs doc <file.bs>           Extract ### documentation and verify unit annotations\n\
+         \x20 bs eval <expr>             Evaluate an expression\n\
+         \x20 bs tokens <file.bs>        Print layout-resolved tokens\n\
+         \x20 bs repl                    Start interactive REPL\n\
+         \x20 bs --version               Show version\n\
+         \x20 bs --help                  Show this help\n\n\
+         OPTIONS (for run / eval):\n\
+         \x20 --sandbox                  Deny ambient capabilities unless granted via --allow\n\
+         \x20 --allow <Cap1,Cap2>        Grant specific capabilities (e.g. Console,Clock)"
+    );
+}
+
+fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.is_empty() {
+        run_repl();
+        return;
+    }
+
+    let mut sandbox = false;
+    let mut allowed: HashSet<String> = HashSet::new();
+    let mut args = Vec::new();
+    let mut i = 0;
+    while i < raw_args.len() {
+        match raw_args[i].as_str() {
+            "--sandbox" => {
+                sandbox = true;
+                i += 1;
+            }
+            "--allow" => {
+                if let Some(val) = raw_args.get(i + 1) {
+                    for c in val.split(',') {
+                        let c = c.trim();
+                        if !c.is_empty() {
+                            allowed.insert(c.to_string());
+                        }
+                    }
+                    i += 2;
+                } else {
+                    eprintln!("error: --allow requires a capability list");
+                    process::exit(2);
+                }
+            }
+            _ => {
+                args.push(raw_args[i].clone());
+                i += 1;
+            }
+        }
+    }
+
+    if args.is_empty() {
+        run_repl();
+        return;
+    }
+
+    match args[0].as_str() {
+        "-h" | "--help" | "help" => print_help(),
+        "-V" | "--version" | "version" => println!("bs 1.0.0 (BetterScript unified compiler & runtime)"),
+        "repl" => run_repl(),
+        "eval" | "-e" => {
+            if args.len() < 2 {
+                eprintln!("usage: bs eval <expression>");
+                process::exit(2);
+            }
+            let code = args[1..].join(" ");
+            match run_with_caps(&code, None, Vec::new(), sandbox, allowed) {
+                Ok(v) => {
+                    if !matches!(v, betterscript::value::Value::UnitLit) {
+                        println!("{}", v.display_repr());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e.render(Some(&code)));
+                    process::exit(1);
+                }
+            }
+        }
+        "run" => {
+            if args.len() < 2 {
+                eprintln!("usage: bs run <file.bs> [args...]");
+                process::exit(2);
+            }
+            let path = PathBuf::from(&args[1]);
+            let script_args = args[2..].to_vec();
+            run_file(&path, script_args, sandbox, allowed);
+        }
+        "check" => {
+            if args.len() < 2 {
+                eprintln!("usage: bs check <file.bs>");
+                process::exit(2);
+            }
+            let mut any_err = false;
+            for f in &args[1..] {
+                let p = Path::new(f);
+                let src = read_or_exit(p);
+                match Parser::parse_source(&src) {
+                    Ok(prog) => {
+                        let res = check_program(&prog);
+                        for d in &res.diagnostics.items {
+                            eprintln!("{}", d.clone().with_file(p.display().to_string()).render(Some(&src)));
+                        }
+                        if res.diagnostics.has_errors() {
+                            any_err = true;
+                        } else {
+                            println!(
+                                "ok: {} ({} items, {} warnings)",
+                                p.display(),
+                                prog.items.len(),
+                                res.diagnostics.warnings().len()
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        any_err = true;
+                        eprintln!("{}", e.with_file(p.display().to_string()).render(Some(&src)));
+                    }
+                }
+            }
+            if any_err {
+                process::exit(1);
+            }
+        }
+        "build" => {
+            if args.len() < 2 {
+                eprintln!("usage: bs build <file.bs> [-o out_dir]");
+                process::exit(2);
+            }
+            let p = Path::new(&args[1]);
+            let out_dir = if args.get(2).is_some_and(|a| a == "-o") {
+                PathBuf::from(args.get(3).expect("expected output dir after -o"))
+            } else {
+                PathBuf::from("build")
+            };
+            let src = read_or_exit(p);
+            match Parser::parse_source(&src) {
+                Ok(prog) => {
+                    let res = check_program(&prog);
+                    for d in &res.diagnostics.items {
+                        eprintln!("{}", d.clone().with_file(p.display().to_string()).render(Some(&src)));
+                    }
+                    if res.diagnostics.has_errors() {
+                        process::exit(1);
+                    }
+                    match build_web_bundle(&prog, &out_dir) {
+                        Ok(written) => {
+                            println!("built {} artifacts in {}:", written.len(), out_dir.display());
+                            for w in written {
+                                println!("  {}", w);
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("{}", e.render(Some(&src)));
+                            process::exit(1);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e.with_file(p.display().to_string()).render(Some(&src)));
+                    process::exit(1);
+                }
+            }
+        }
+        "fingerprint" => {
+            if args.len() < 2 {
+                eprintln!("usage: bs fingerprint <file.bs>");
+                process::exit(2);
+            }
+            let p = Path::new(&args[1]);
+            let src = read_or_exit(p);
+            match Parser::parse_source(&src) {
+                Ok(prog) => {
+                    for fp in compute_contract_fingerprints(&prog) {
+                        println!("{}\n  sha256:    {}\n  canonical: {}", fp.name, fp.sha256, fp.canonical);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e.with_file(p.display().to_string()).render(Some(&src)));
+                    process::exit(1);
+                }
+            }
+        }
+        "audit" => {
+            if args.len() < 2 {
+                eprintln!("usage: bs audit <file.bs>");
+                process::exit(2);
+            }
+            let p = Path::new(&args[1]);
+            let src = read_or_exit(p);
+            match Parser::parse_source(&src) {
+                Ok(prog) => {
+                    let res = check_program(&prog);
+                    println!("=== Authority Map ===");
+                    for (name, caps) in &res.audit.authority_map {
+                        println!("  {} : uses {{ {} }}", name, caps.join(", "));
+                    }
+                    println!("\n=== Sink & Declassification Inventory ===");
+                    for (site, target, line) in &res.audit.sinks_and_declassifications {
+                        println!("  line {}: {} -> {}", line, site, target);
+                    }
+                    println!("\n=== Boundary Validator Cost Inventory ===");
+                    for (name, cost) in &res.audit.boundary_validators {
+                        println!("  {} : {}", name, cost);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e.with_file(p.display().to_string()).render(Some(&src)));
+                    process::exit(1);
+                }
+            }
+        }
+        "doc" => {
+            if args.len() < 2 {
+                eprintln!("usage: bs doc <file.bs>");
+                process::exit(2);
+            }
+            let p = Path::new(&args[1]);
+            let src = read_or_exit(p);
+            match Parser::parse_source(&src) {
+                Ok(prog) => {
+                    for entry in extract_docs(&prog) {
+                        println!("[{}] {}\n  {}\n", entry.kind, entry.signature, entry.doc);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e.with_file(p.display().to_string()).render(Some(&src)));
+                    process::exit(1);
+                }
+            }
+        }
+        "fmt" => {
+            let check_only = args.get(1).is_some_and(|a| a == "--check");
+            let files = if check_only { &args[2..] } else { &args[1..] };
+            if files.is_empty() {
+                eprintln!("usage: bs fmt [--check] <file.bs>");
+                process::exit(2);
+            }
+            let mut dirty = false;
+            for f in files {
+                let p = Path::new(f);
+                let src = read_or_exit(p);
+                match format_source(&src) {
+                    Ok(formatted) => {
+                        if check_only {
+                            if formatted != src {
+                                println!("would reformat: {}", p.display());
+                                dirty = true;
+                            }
+                        } else if formatted != src {
+                            if let Err(e) = std::fs::write(p, &formatted) {
+                                eprintln!("error writing {}: {}", p.display(), e);
+                                process::exit(1);
+                            }
+                            println!("formatted: {}", p.display());
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{}", e.with_file(p.display().to_string()).render(Some(&src)));
+                        process::exit(1);
+                    }
+                }
+            }
+            if check_only && dirty {
+                process::exit(1);
+            }
+        }
+        "tokens" => {
+            if args.len() < 2 {
+                eprintln!("usage: bs tokens <file.bs>");
+                process::exit(2);
+            }
+            let p = Path::new(&args[1]);
+            let src = read_or_exit(p);
+            match Lexer::tokenize(&src) {
+                Ok(toks) => {
+                    for t in toks {
+                        println!("{:>4}:{:<3} {:?}", t.span.line, t.span.col, t.kind);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}", e.with_file(p.display().to_string()).render(Some(&src)));
+                    process::exit(1);
+                }
+            }
+        }
+        "test" => {
+            let target = args.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            let files = collect_bs_files(&target);
+            if files.is_empty() {
+                eprintln!("no .bs files found in {}", target.display());
+                process::exit(1);
+            }
+            let mut total = 0usize;
+            let mut failed = 0usize;
+            for f in files {
+                let src = read_or_exit(&f);
+                match run_tests_in_source(&src, Some(&f)) {
+                    Ok(reports) => {
+                        for r in reports {
+                            total += 1;
+                            if r.passed {
+                                println!("  PASS  {} :: {}", f.display(), r.name);
+                            } else {
+                                failed += 1;
+                                println!(
+                                    "  FAIL  {} :: {} — {}",
+                                    f.display(),
+                                    r.name,
+                                    r.error.unwrap_or_default()
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("{}", e.with_file(f.display().to_string()).render(Some(&src)));
+                    }
+                }
+            }
+            println!("\ntests: {} total, {} passed, {} failed", total, total - failed, failed);
+            if failed > 0 {
+                process::exit(1);
+            }
+        }
+        other => {
+            let p = PathBuf::from(other);
+            if p.exists() {
+                run_file(&p, args[1..].to_vec(), sandbox, allowed);
+            } else {
+                eprintln!("unknown command or missing script '{}'\n", other);
+                print_help();
+                process::exit(2);
+            }
+        }
+    }
+}
+
+fn read_or_exit(path: &Path) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error reading '{}': {}", path.display(), e);
+            process::exit(1);
+        }
+    }
+}
+
+fn run_file(path: &Path, script_args: Vec<String>, sandbox: bool, allowed: HashSet<String>) {
+    let src = read_or_exit(path);
+    if let Err(e) = run_with_caps(&src, Some(path), script_args, sandbox, allowed) {
+        eprintln!("{}", e.render(Some(&src)));
+        process::exit(1);
+    }
+}
+
+fn run_with_caps(
+    src: &str,
+    file: Option<&Path>,
+    script_args: Vec<String>,
+    sandbox: bool,
+    allowed: HashSet<String>,
+) -> Result<betterscript::value::Value, BsError> {
+    if !sandbox && allowed.is_empty() {
+        return run_source(src, file, script_args);
+    }
+    let dir = file
+        .and_then(|p| p.parent())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let prog = Parser::parse_source(src).map_err(|e| match file {
+        Some(p) => e.with_file(p.display().to_string()),
+        None => e,
+    })?;
+    let res = check_program(&prog);
+    if let Some(first_err) = res.diagnostics.errors().first() {
+        let err = (*first_err).clone();
+        return Err(match file {
+            Some(p) => err.with_file(p.display().to_string()),
+            None => err,
+        });
+    }
+    let mut rt = Runtime::new(dir);
+    rt.script_args = script_args;
+    rt.set_sandbox_caps(allowed);
+    rt.eval_program(&prog, true).map_err(|e| match file {
+        Some(p) => e.with_file(p.display().to_string()),
+        None => e,
+    })
+}
+
+fn collect_bs_files(path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if path.is_file() {
+        if path.extension().is_some_and(|e| e == "bs") {
+            out.push(path.to_path_buf());
+        }
+        return out;
+    }
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if !matches!(name, "target" | "node_modules" | ".git" | "build") {
+                    out.extend(collect_bs_files(&p));
+                }
+            } else if p.extension().is_some_and(|e| e == "bs") {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}

@@ -1,0 +1,67 @@
+# BetterScript Language Test Suite
+# Run with: bs test tests/scripts/language_tests.bs
+
+const g: m/s^2 = 9.81m/s^2
+
+fn area(w: m, h: m) -> m^2:
+    w * h
+
+fn safe_div(a: i64, b: i64) -> Result<i64, str>:
+    if b == 0:
+        return Err("division by zero")
+    Ok(a / b)
+
+fn add_ratios(a: i64, b: i64) -> Result<i64, str>:
+    let x = safe_div(a, 2)?
+    let y = safe_div(b, 3)?
+    Ok(x + y)
+
+enum Shape:
+    Cube(side: m)
+    Sphere(radius: m)
+
+impl Shape:
+    fn label(self: &Self) -> str:
+        match self:
+            case Shape.Cube(s): "cube({s})"
+            case Shape.Sphere(r): "sphere({r})"
+
+test "dimensional unit arithmetic and scaling":
+    expect_eq(area(2m, 3m), 6m^2)
+    expect_eq(5m + 20cm, 5.2m)
+    expect_eq(120m / 12s, 10m/s)
+    expect(5m == 500cm)
+    let ratio = g * 2s * 1s / 1m
+    expect_eq(ratio, 19.62)
+
+test "strings, interpolation, raw, and bytes":
+    let name = "BS"
+    expect_eq("Hello {name} {1 + 2}", "Hello BS 3")
+    expect_eq(r"raw\n\{stay}", "raw\\n\\\{stay}")
+    expect_eq(b"ok".len, 2)
+
+test "lists, maps, ranges, and closures":
+    let nums = (1..=5).filter(|n| n % 2 == 1).map(|n| n * 10)
+    expect_eq(nums, [10, 30, 50])
+    expect_eq(nums.reduce(0, |acc, x| acc + x), 90)
+    let m = ["a": 1, "b": 2]
+    expect_eq(m.get("a"), Some(1))
+    expect_eq(m.get("z") ?? 99, 99)
+
+test "pattern matching and Result propagation":
+    expect_eq(add_ratios(10, 9), Ok(8))
+    expect(safe_div(10, 0).is_err())
+    let s = Shape.Cube(4m)
+    expect_eq(s.label(), "cube(4m)")
+
+test "reactive state, derived, and transaction":
+    state count: i64 = 1
+    derived doubled: i64 = count * 2
+    expect_eq(doubled, 2)
+    transaction:
+        count = 10
+    expect_eq(doubled, 20)
+
+test "capability handling with mock":
+    handle Clock with ["now_ms": || 4242]:
+        expect_eq(Clock.now_ms(), 4242)

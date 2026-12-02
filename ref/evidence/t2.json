@@ -1,0 +1,67 @@
+{
+ "check": "T2 prefix corpus, atomic decode (R14)",
+ "payloads": 7,
+ "prefixes_run": 113,
+ "atomic_failures": 0,
+ "rows": [
+  {
+   "payload": "empty_frame",
+   "mode": "ok",
+   "bytes": 1,
+   "prefixes": 1,
+   "failures": []
+  },
+  {
+   "payload": "one_small",
+   "mode": "ok",
+   "bytes": 6,
+   "prefixes": 6,
+   "failures": []
+  },
+  {
+   "payload": "two_entries",
+   "mode": "ok",
+   "bytes": 8,
+   "prefixes": 8,
+   "failures": []
+  },
+  {
+   "payload": "max_len",
+   "mode": "ok",
+   "bytes": 67,
+   "prefixes": 67,
+   "failures": []
+  },
+  {
+   "payload": "trailing_garbage",
+   "mode": "ok",
+   "bytes": 7,
+   "prefixes": 7,
+   "failures": []
+  },
+  {
+   "payload": "count_too_big",
+   "mode": "refuse",
+   "bytes": 4,
+   "prefixes": 4,
+   "failures": []
+  },
+  {
+   "payload": "len_beyond_buffer",
+   "mode": "refuse",
+   "bytes": 13,
+   "prefixes": 13,
+   "failures": []
+  }
+ ],
+ "buggy_decoder_caught": true,
+ "discrimination_witnesses": [
+  {
+   "payload": "two_entries",
+   "prefix": 4,
+   "witness": "returned 1 partial entries for a 4-byte prefix"
+  }
+ ],
+ "verdict": "PASS",
+ "limit": "one wire type; prefixes only, no multi-frame resynchronisation cases"
+}

@@ -1,0 +1,18 @@
+# BetterScript — Hello Scripting World
+# Run with: bs run examples/hello.bs
+
+let language = "BetterScript"
+let year = 2026
+
+fn greet(target: str) -> str:
+    "Hello from {language} ({year}), {target}!"
+
+println(greet("scripter"))
+
+# Pipelines over collections with closures
+let squares = (1..=6)
+    .filter(|n| n % 2 == 0)
+    .map(|n| n * n)
+
+println("Even squares: {squares}")
+println("Sum: {squares.reduce(0, |a, b| a + b)}")

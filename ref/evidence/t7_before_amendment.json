@@ -1,0 +1,145 @@
+{
+ "check": "T7 canonical agreement and discrimination",
+ "run": "before_amendment",
+ "fixtures": 12,
+ "rows": [
+  {
+   "id": "block_a",
+   "fp_a": "c337e0852f6fa255",
+   "fp_b": "21178ca9bfeef4e8",
+   "agree": false
+  },
+  {
+   "id": "block_b",
+   "fp_a": "c337e0852f6fa255",
+   "fp_b": "21178ca9bfeef4e8",
+   "agree": false
+  },
+  {
+   "id": "unit_slash",
+   "fp_a": "f9ba18e3c06b77a5",
+   "fp_b": "1a0c2661b3d65e88",
+   "agree": false
+  },
+  {
+   "id": "unit_middot",
+   "fp_a": "f9ba18e3c06b77a5",
+   "fp_b": "1a0c2661b3d65e88",
+   "agree": false
+  },
+  {
+   "id": "unit_cm",
+   "fp_a": "ab648d8071797497",
+   "fp_b": "c431aa6741f11db9",
+   "agree": false
+  },
+  {
+   "id": "empty_row_a",
+   "fp_a": "459306dc0fce5cab",
+   "fp_b": "a91271f8325fb022",
+   "agree": false
+  },
+  {
+   "id": "empty_row_b",
+   "fp_a": "459306dc0fce5cab",
+   "fp_b": "a91271f8325fb022",
+   "agree": false
+  },
+  {
+   "id": "grant_a",
+   "fp_a": "dee63200a6776cbf",
+   "fp_b": "9b88e46d8c8d3d90",
+   "agree": false
+  },
+  {
+   "id": "grant_b",
+   "fp_a": "dee63200a6776cbf",
+   "fp_b": "9b88e46d8c8d3d90",
+   "agree": false
+  },
+  {
+   "id": "grant_rotated",
+   "fp_a": "a3d00fb561c5b071",
+   "fp_b": "1b67be9c97de5a88",
+   "agree": false
+  },
+  {
+   "id": "sealed_a",
+   "fp_a": "71993ee088be156d",
+   "fp_b": "572398875fc0405d",
+   "agree": false
+  },
+  {
+   "id": "sealed_b",
+   "fp_a": "e4c8a1480ecd6598",
+   "fp_b": "bf80fa1b0db9cdd6",
+   "agree": false
+  }
+ ],
+ "implementation_disagreements": [
+  {
+   "id": "block_a",
+   "canon_a": "[\"record\",\"Block\",[[\"anchor\",\"optional\",\"\",[\"option\",[\"uid\",\"Block\"]]],[\"id\",\"required\",\"\",[\"uid\",\"Block\"]],[\"name\",\"required\",\"\",[\"str\",[\"NonEmpty\"]]],[\"positi",
+   "canon_b": "record(Block){anchor:optional::option(uid(Block))id:required::uid(Block)name:required::str(NonEmpty)position:required::q(length;1.000000;vec3)scale:defaulted:1."
+  },
+  {
+   "id": "block_b",
+   "canon_a": "[\"record\",\"Block\",[[\"anchor\",\"optional\",\"\",[\"option\",[\"uid\",\"Block\"]]],[\"id\",\"required\",\"\",[\"uid\",\"Block\"]],[\"name\",\"required\",\"\",[\"str\",[\"NonEmpty\"]]],[\"positi",
+   "canon_b": "record(Block){anchor:optional::option(uid(Block))id:required::uid(Block)name:required::str(NonEmpty)position:required::q(length;1.000000;vec3)scale:defaulted:1."
+  },
+  {
+   "id": "unit_slash",
+   "canon_a": "[\"quantity\",\"length/time\",\"1\",\"scalar\"]",
+   "canon_b": "q(length/time;1.000000;scalar)"
+  },
+  {
+   "id": "unit_middot",
+   "canon_a": "[\"quantity\",\"length/time\",\"1\",\"scalar\"]",
+   "canon_b": "q(length/time;1.000000;scalar)"
+  },
+  {
+   "id": "unit_cm",
+   "canon_a": "[\"quantity\",\"length\",\"0.01\",\"scalar\"]",
+   "canon_b": "q(length;0.010000;scalar)"
+  },
+  {
+   "id": "empty_row_a",
+   "canon_a": "[\"row\",\"\u22a5\"]",
+   "canon_b": "row(\u22a5)"
+  },
+  {
+   "id": "empty_row_b",
+   "canon_a": "[\"row\",\"\u22a5\"]",
+   "canon_b": "row(\u22a5)"
+  },
+  {
+   "id": "grant_a",
+   "canon_a": "[\"record\",\"Grant\",[[\"grantee\",\"required\",\"\",[\"pinned\",\"did:key:z6MkA\",7]],[\"role\",\"required\",\"\",[\"enum\",[\"Editor\",\"Owner\"]]]]]",
+   "canon_b": "record(Grant){grantee:required::pinned(did:key:z6MkA;7)role:required::enum[Editor|Owner]}"
+  },
+  {
+   "id": "grant_b",
+   "canon_a": "[\"record\",\"Grant\",[[\"grantee\",\"required\",\"\",[\"pinned\",\"did:key:z6MkA\",7]],[\"role\",\"required\",\"\",[\"enum\",[\"Editor\",\"Owner\"]]]]]",
+   "canon_b": "record(Grant){grantee:required::pinned(did:key:z6MkA;7)role:required::enum[Editor|Owner]}"
+  },
+  {
+   "id": "grant_rotated",
+   "canon_a": "[\"record\",\"Grant\",[[\"grantee\",\"required\",\"\",[\"pinned\",\"did:key:z6MkA\",8]],[\"role\",\"required\",\"\",[\"enum\",[\"Editor\",\"Owner\"]]]]]",
+   "canon_b": "record(Grant){grantee:required::pinned(did:key:z6MkA;8)role:required::enum[Editor|Owner]}"
+  },
+  {
+   "id": "sealed_a",
+   "canon_a": "[\"record\",\"Sealed\",[[\"body\",\"required\",\"\",[\"bytes\",4096]]]]",
+   "canon_b": "record(Sealed){body:required::bytes(4096)}"
+  },
+  {
+   "id": "sealed_b",
+   "canon_a": "[\"record\",\"Sealed\",[[\"body\",\"required\",\"\",[\"bytes\",8192]]]]",
+   "canon_b": "record(Sealed){body:required::bytes(8192)}"
+  }
+ ],
+ "same_as_failures": [],
+ "discrimination_failures": [],
+ "verdict": "FAIL",
+ "limit": "both implementations are by one author: I2 (clean-room) is not satisfied, so this is a self-consistency run, not the independence run of section 69.1"
+}

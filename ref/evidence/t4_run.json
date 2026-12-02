@@ -1,0 +1,15 @@
+{
+ "class": "T4",
+ "tag": "run",
+ "verdict": "PASS",
+ "laws_checked": 6,
+ "cases": 800,
+ "failures": [],
+ "buggy_model_caught": true,
+ "witness": [
+  "L4 depth grew",
+  3,
+  4
+ ],
+ "limits": "a model of the stated rules, not a type checker; one author; effects are an abstract atom set, not the declared families of Appendix D"
+}

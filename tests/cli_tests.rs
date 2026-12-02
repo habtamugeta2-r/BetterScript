@@ -1,0 +1,334 @@
+use betterscript::canon::{canonical_type, compute_contract_fingerprints};
+use betterscript::checker::check_program;
+use betterscript::fmt::format_source;
+use betterscript::parser::Parser;
+use betterscript::value::Value;
+use betterscript::web_codegen::build_web_bundle;
+use betterscript::{check_source, run_source, run_source_sandboxed, run_tests_in_source};
+use std::collections::HashSet;
+use std::path::Path;
+
+#[test]
+fn test_units_dimension_mismatch_error() {
+    let err = run_source("let bad = 5m + 45deg\n", None, vec![]).unwrap_err();
+    assert_eq!(err.code, "T-214");
+}
+
+#[test]
+fn test_tabs_rejected_p102() {
+    let err = run_source("fn foo():\n\t1\n", None, vec![]).unwrap_err();
+    assert_eq!(err.code, "P-102");
+}
+
+#[test]
+fn test_chained_comparison_rejected_p104() {
+    let err = run_source("let b = 1 < 2 < 3\n", None, vec![]).unwrap_err();
+    assert_eq!(err.code, "P-104");
+}
+
+#[test]
+fn test_capability_sandbox_blocks_fs_and_allows_console() {
+    let mut caps = HashSet::new();
+    caps.insert("Console".to_string());
+    let src = "println(\"hi\")\nFs.exists(\"Cargo.toml\")\n";
+    let err = run_source_sandboxed(src, caps).unwrap_err();
+    assert_eq!(err.code, "E-401");
+}
+
+#[test]
+fn test_uses_narrows_ambient_authority() {
+    let src = r#"
+fn sneak() uses { Console }:
+    Fs.exists("Cargo.toml")
+
+sneak()
+"#;
+    let err = run_source(src, None, vec![]).unwrap_err();
+    assert_eq!(err.code, "E-401");
+}
+
+#[test]
+fn test_derived_forbids_capabilities_and_detects_cycles() {
+    let src = r#"
+state x = 1
+derived y = Clock.now_ms()
+"#;
+    let err = run_source(src, None, vec![]).unwrap_err();
+    assert_eq!(err.code, "E-401");
+
+    let cycle_src = r#"
+derived a: i64 = b + 1
+derived b: i64 = a + 1
+"#;
+    let cerr = check_source(cycle_src, None).unwrap();
+    assert!(cerr.diagnostics.errors().iter().any(|d| d.code == "R-601"));
+}
+
+#[test]
+fn test_exhaustiveness_witness_t260_and_t262() {
+    let src = r#"
+enum Color:
+    Red
+    Green
+    Blue
+
+fn name(c: Color) -> str:
+    match c:
+        case Color.Red: "r"
+        case Color.Green: "g"
+"#;
+    let res = check_source(src, None).unwrap();
+    let e = res.diagnostics.errors();
+    assert!(e.iter().any(|d| d.code == "T-260" && d.message.contains("Color.Blue")));
+
+    let opt_def = r#"
+fn f(x: Option<i64>) -> i64:
+    match x:
+        case Some(v): v
+        default: 0
+"#;
+    let r2 = check_source(opt_def, None).unwrap();
+    assert!(r2.diagnostics.errors().iter().any(|d| d.code == "T-262"));
+}
+
+#[test]
+fn test_difference_logic_refinement_bellman_ford() {
+    let unsat = r#"
+type BadWindow = i64 where end <= start and start + 10 <= end
+"#;
+    let res = check_source(unsat, None).unwrap();
+    assert!(res.diagnostics.errors().iter().any(|d| d.code == "T-472"));
+
+    let nonlin = r#"
+type NonLinear = i64 where rate * duration <= 100
+"#;
+    let r2 = check_source(nonlin, None).unwrap();
+    assert!(r2.diagnostics.errors().iter().any(|d| d.code == "T-471"));
+}
+
+#[test]
+fn test_linear_resource_must_consume_o301() {
+    let leak = r#"
+fn bad(tok: Linear<str>):
+    let x = 1
+"#;
+    let res = check_source(leak, None).unwrap();
+    assert!(res.diagnostics.errors().iter().any(|d| d.code == "O-301"));
+
+    let table_alias = r#"
+fn clash():
+    use_two(blocks.get_mut(1), blocks.get_mut(2))
+"#;
+    let r2 = check_source(table_alias, None).unwrap();
+    assert!(r2.diagnostics.errors().iter().any(|d| d.code == "O-320"));
+}
+
+#[test]
+fn test_information_flow_secret_and_integrity() {
+    let leak = r#"
+fn leak(s: Secret<str>) uses { Console }:
+    println(s)
+"#;
+    let res = check_source(leak, None).unwrap();
+    assert!(res.diagnostics.errors().iter().any(|d| d.code == "F-501"));
+
+    let no_audit = r#"
+fn bad_declass(s: Secret<str>) -> str uses { Console }:
+    declassify(s, to: Public, reason: "test")
+"#;
+    let r2 = check_source(no_audit, None).unwrap();
+    assert!(r2.diagnostics.errors().iter().any(|d| d.code == "F-502"));
+
+    let integrity_drop = r#"
+fn bad_integ(raw: str<Untrusted>):
+    let clean: str<Validated> = raw
+"#;
+    let r3 = check_source(integrity_drop, None).unwrap();
+    assert!(r3.diagnostics.errors().iter().any(|d| d.code == "F-503"));
+}
+
+#[test]
+fn test_a11y_and_view_checks() {
+    let bad_view = r#"
+component BadView:
+    view:
+        main:
+            h1 "Title"
+            h3 "Skipped heading"
+            image src="logo.png"
+            button:
+                button "Nested"
+"#;
+    let res = check_source(bad_view, None).unwrap();
+    let codes: Vec<&str> = res.diagnostics.errors().iter().map(|d| d.code).collect();
+    assert!(codes.contains(&"A-104")); // skipped heading
+    assert!(codes.contains(&"A-103")); // image without alt
+    assert!(codes.contains(&"A-101")); // button without accessible name
+    assert!(codes.contains(&"A-105")); // nested button
+}
+
+#[test]
+fn test_datalog_stratification_and_sessions_and_catalogues() {
+    let unstrat = r#"
+rel p(x) :- not q(x)
+rel q(x) :- p(x)
+"#;
+    let r1 = check_source(unstrat, None).unwrap();
+    assert!(r1.diagnostics.errors().iter().any(|d| d.code == "R-604"));
+
+    let bad_sess = r#"
+session S(a: did, b: did):
+    a -> ghost:
+        Ping()
+"#;
+    let r2 = check_source(bad_sess, None).unwrap();
+    assert!(r2.diagnostics.errors().iter().any(|d| d.code == "S-701"));
+
+    let bad_cat = r#"
+catalogue Cart @locales: [ar]:
+    items(n: Nat): plural:
+        other -> "{n}"
+"#;
+    let r3 = check_source(bad_cat, None).unwrap();
+    assert!(r3.diagnostics.errors().iter().any(|d| d.code == "G-210"));
+}
+
+#[test]
+fn test_k1_k7_canonical_fingerprint_order_invariant() {
+    let a = Parser::parse_source("struct User:\n    name: str\n    age: i64\n").unwrap();
+    let b = Parser::parse_source("struct User:\n    age: i64\n    name: str\n").unwrap();
+    let fa = compute_contract_fingerprints(&a);
+    let fb = compute_contract_fingerprints(&b);
+    assert_eq!(fa[0].canonical, fb[0].canonical);
+    assert_eq!(fa[0].sha256, fb[0].sha256);
+
+    let ty_src = "fn f(d: m/s): ()\n";
+    let p = Parser::parse_source(ty_src).unwrap();
+    if let betterscript::ast::ItemKind::Fn(f) = &p.items[0].kind {
+        let c = canonical_type(f.params[0].ty.as_ref().unwrap());
+        assert_eq!(c, "quantity(m/s;1;scalar)");
+    }
+}
+
+#[test]
+fn test_cap_revocation_e403_and_store_history() {
+    let rev_src = r#"
+let root = Storage.cap.scoped("/a")
+let child = root.attenuate(60s)
+let leaf = child.delegate("did:bs:bob")
+root.revoke(child)
+leaf.use_scoped()
+"#;
+    let err = run_source(rev_src, None, vec![]).unwrap_err();
+    assert_eq!(err.code, "E-403");
+
+    let hist_src = r#"
+@history(limit: 10)
+store items: table<i64 by id> = []
+items.insert(10)
+items.insert(20)
+let n1 = items.len
+items.undo()
+let n2 = items.len
+items.redo()
+let n3 = items.len
+(n1, n2, n3)
+"#;
+    let v = run_source(hist_src, None, vec![]).unwrap();
+    assert_eq!(v, Value::Tuple(vec![Value::Int(2), Value::Int(1), Value::Int(2)]));
+}
+
+#[test]
+fn test_autodiff_dimensional_grad() {
+    let src = r#"
+@diff
+fn f(x: m) -> f64:
+    (x * x) / 1m^2 + (3.0 * x) / 1m
+
+let g = grad(f)
+g(4m)
+"#;
+    let v = run_source(src, None, vec![]).unwrap();
+    if let Value::Quantity { val, unit } = v {
+        assert!((val - 11.0).abs() < 1e-9);
+        assert_eq!(unit.to_string(), "1/m");
+    } else {
+        panic!("expected quantity with 1/m unit, got {:?}", v);
+    }
+}
+
+#[test]
+fn test_web_build_from_spatial_studio() {
+    let src = std::fs::read_to_string("examples/spatial_studio.bs").unwrap();
+    let prog = Parser::parse_source(&src).unwrap();
+    let res = check_program(&prog);
+    assert!(!res.diagnostics.has_errors(), "unexpected errors: {:?}", res.diagnostics.errors());
+
+    let out_dir = std::env::temp_dir().join("bs_test_build_spatial");
+    let _ = std::fs::remove_dir_all(&out_dir);
+    let written = build_web_bundle(&prog, &out_dir).unwrap();
+    assert_eq!(written.len(), 4);
+    let html = std::fs::read_to_string(out_dir.join("index.html")).unwrap();
+    assert!(html.contains("Orbital Studio"));
+    let css = std::fs::read_to_string(out_dir.join("styles.css")).unwrap();
+    assert!(css.contains("--bs-color-accent"));
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn test_formatter_is_idempotent() {
+    let messy = "import { a } from \"./local\"\nimport { b } from \"std/fs\"\n\n\nfn hi():  \n  println(\"ok\")   \n";
+    let f1 = format_source(messy).unwrap();
+    let f2 = format_source(&f1).unwrap();
+    assert_eq!(f1, f2);
+    assert!(f1.starts_with("import { b } from \"std/fs\"\nimport { a } from \"./local\""));
+    assert!(f1.contains("    println(\"ok\")"));
+}
+
+#[test]
+fn test_run_language_bs_suite() {
+    let path = Path::new("tests/scripts/language_tests.bs");
+    let src = std::fs::read_to_string(path).unwrap();
+    let reports = run_tests_in_source(&src, Some(path)).unwrap();
+    assert!(reports.len() >= 6);
+    for r in reports {
+        assert!(r.passed, "test '{}' failed: {:?}", r.name, r.error);
+    }
+}
+
+#[test]
+fn test_all_examples_execute_cleanly() {
+    for entry in std::fs::read_dir("examples").unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "bs") {
+            let src = std::fs::read_to_string(&path).unwrap();
+            let res = run_source(&src, Some(&path), vec![]);
+            assert!(
+                res.is_ok(),
+                "example {} failed: {:?}",
+                path.display(),
+                res.err()
+            );
+        }
+    }
+}
+
+#[test]
+fn test_reactive_transaction_commits_once() {
+    let src = r#"
+state a = 1
+state b = 2
+derived sum = a + b
+let mut commits = 0
+effect on a, b:
+    commits += 1
+
+transaction:
+    a = 10
+    b = 20
+
+(sum, commits)
+"#;
+    let val = run_source(src, None, vec![]).unwrap();
+    assert_eq!(val, Value::Tuple(vec![Value::Int(30), Value::Int(1)]));
+}

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 486" width="900" height="486" role="img" aria-label="Connection-time compatibility negotiation between two peers">
+<style>
+  .h{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#181b20;font-weight:650;font-size:12px}
+  .m{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#4a5158;font-size:11px}
+  .box{fill:#ffffff;stroke:#c9d1da;stroke-width:1.4}
+  .dec{fill:#eef3f7;stroke:#b9cede;stroke-width:1.4}
+  .ok{fill:#edf4ee;stroke:#b8d3c0;stroke-width:1.4}
+  .no{fill:#fbeeee;stroke:#d9b3ab;stroke-width:1.4}
+  .e{stroke:#8b95a1;stroke-width:1.4;fill:none}
+  .lbl{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#5c6370;font-size:10px}
+</style>
+<defs><marker id="q" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="#8b95a1"/></marker></defs>
+<text class="h" x="26" y="26" font-size="14">Negotiation: the default verdict is refusal</text>
+<text class="m" x="26" y="45">Compatibility is computed from structural descriptions, not from version numbers written in application source.</text>
+<rect class="box" x="26" y="66" width="330" height="44" rx="6"/>
+<text class="m" x="40" y="86">both sides present type fingerprints</text>
+<text class="m" x="40" y="102">for every contract in use</text>
+<rect class="dec" x="26" y="134" width="330" height="40" rx="6"/>
+<text class="m" x="40" y="152">fingerprints identical?</text>
+<text class="m" x="40" y="167" fill="#5c6370">the common case: zero overhead, no checks</text>
+<rect class="ok" x="470" y="134" width="200" height="40" rx="6"/>
+<text class="m" x="484" y="152" fill="#2f6b4f">proceed unmodified</text>
+<rect class="box" x="26" y="200" width="330" height="44" rx="6"/>
+<text class="m" x="40" y="220">exchange structural descriptions;</text>
+<text class="m" x="40" y="236">compute a compatibility class per contract</text>
+<rect class="dec" x="26" y="268" width="330" height="40" rx="6"/>
+<text class="m" x="40" y="286">all classes compatible?</text>
+<text class="m" x="40" y="301" fill="#5c6370">added optional field · widened number · @alias</text>
+<rect class="ok" x="470" y="268" width="200" height="40" rx="6"/>
+<text class="m" x="484" y="286" fill="#2f6b4f">proceed with</text>
+<text class="m" x="484" y="301" fill="#2f6b4f">defaults / preservation</text>
+<rect class="dec" x="26" y="336" width="330" height="40" rx="6"/>
+<text class="m" x="40" y="354">a declared converter exists?</text>
+<text class="m" x="40" y="369" fill="#5c6370">migrate X from n to m</text>
+<rect class="ok" x="470" y="336" width="200" height="40" rx="6"/>
+<text class="m" x="484" y="354" fill="#2f6b4f">apply converter</text>
+<text class="m" x="484" y="369" fill="#5c6370">direction is declared</text>
+<rect class="no" x="26" y="404" width="644" height="62" rx="6"/>
+<text class="m" x="40" y="424" fill="#b0472f">refuse the connection: a typed error naming the contract and the specific offending change</text>
+<text class="m" x="40" y="441" fill="#5c6370">never soften this step — a false "compatible" is data corruption;</text>
+<text class="m" x="40" y="457" fill="#5c6370">a false "incompatible" is a deploy that needs a converter</text>
+<path class="e" d="M191,110 L191,132" marker-end="url(#q)"/>
+<text class="lbl" x="199" y="126">no / yes →</text>
+<path class="e" d="M356,154 L468,154" marker-end="url(#q)"/>
+<text class="lbl" x="372" y="148">yes</text>
+<path class="e" d="M191,174 L191,198" marker-end="url(#q)"/>
+<text class="lbl" x="199" y="192">no</text>
+<path class="e" d="M191,244 L191,266" marker-end="url(#q)"/>
+<path class="e" d="M356,288 L468,288" marker-end="url(#q)"/>
+<text class="lbl" x="372" y="282">yes</text>
+<path class="e" d="M191,308 L191,334" marker-end="url(#q)"/>
+<text class="lbl" x="199" y="328">no</text>
+<path class="e" d="M356,356 L468,356" marker-end="url(#q)"/>
+<text class="lbl" x="372" y="350">yes</text>
+<path class="e" d="M191,376 L191,402" marker-end="url(#q)"/>
+<text class="lbl" x="199" y="396">no</text>
+<text class="m" x="686" y="150" fill="#5c6370">Incompatible-by-design:</text>
+<text class="m" x="686" y="168" fill="#5c6370">unit change · narrowed</text>
+<text class="m" x="686" y="184" fill="#5c6370">number · new closed-enum</text>
+<text class="m" x="686" y="200" fill="#5c6370">case · tightened label ·</text>
+<text class="m" x="686" y="216" fill="#5c6370">changed uid domain ·</text>
+<text class="m" x="686" y="232" fill="#5c6370">added boundary-checked</text>
+<text class="m" x="686" y="248" fill="#5c6370">refinement (this one is</text>
+<text class="m" x="686" y="264" fill="#5c6370">compatible, because the</text>
+<text class="m" x="686" y="280" fill="#5c6370">receiver validates)</text>
+</svg>

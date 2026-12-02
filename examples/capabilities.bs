@@ -1,0 +1,25 @@
+# Capability-Safe Scripting & Scoped Handlers
+# Run with: bs run examples/capabilities.bs
+
+fn measure_elapsed() -> i64 uses { Clock }:
+    let t0 = Clock.now_ms()
+    let t1 = Clock.now_ms()
+    t1 - t0
+
+# Live clock
+println("Live clock ms: {Clock.now_ms()}")
+
+# Deterministic time & offline network mocking via `handle ... with ...:`
+let mut ticks = 1000
+
+fn fake_now() -> i64:
+    ticks += 250
+    ticks
+
+handle Clock with ["now_ms": fake_now]:
+    let dt = measure_elapsed()
+    println("Mocked elapsed: {dt}ms")
+
+handle Net with ["get": |url: str| Ok(Json.stringify(["status": "ok", "url": url]))]:
+    let body = Net.get("https://api.betterscript.dev/v1/health").unwrap()
+    println("Handled Net.get => {body}")

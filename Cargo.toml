@@ -1,0 +1,14 @@
+[package]
+name = "betterscript"
+version = "0.1.0"
+edition = "2021"
+description = "BetterScript (bs) — a unified, capability-safe, unit-checked scripting programming language"
+license = "Apache-2.0"
+
+[lib]
+name = "betterscript"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bs"
+path = "src/main.rs"
