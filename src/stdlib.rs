@@ -31,7 +31,7 @@ fn arg_at<'a>(args: &'a [Value], i: usize, function: &str) -> BsResult<&'a Value
 }
 
 fn str_at<'a>(args: &'a [Value], i: usize, function: &str) -> BsResult<&'a str> {
-    match arg_at(args, i, function)? {
+    match arg_at(&args, i, function)? {
         Value::Str(s) => Ok(s.as_str()),
         other => Err(BsError::new(
             "T-214",
@@ -41,7 +41,7 @@ fn str_at<'a>(args: &'a [Value], i: usize, function: &str) -> BsResult<&'a str> 
 }
 
 fn int_at(args: &[Value], i: usize, function: &str) -> BsResult<i64> {
-    match arg_at(args, i, function)? {
+    match arg_at(&args, i, function)? {
         Value::Int(n) => Ok(*n),
         other => Err(BsError::new(
             "T-214",
@@ -91,6 +91,27 @@ fn struct_value(name: &str, fields: Vec<(&str, Value)>) -> Value {
         fields: Rc::new(RefCell::new(
             fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         )),
+    }
+}
+
+fn field(v: &Value, name: &str) -> BsResult<Value> {
+    match v {
+        Value::Struct { fields, .. } => fields
+            .borrow()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| BsError::new("R-105", format!("missing field '{}'", name))),
+        _ => Err(BsError::new("T-214", "expected a struct value")),
+    }
+}
+
+fn set_field(v: &Value, name: &str, value: Value) -> BsResult<()> {
+    match v {
+        Value::Struct { fields, .. } => {
+            fields.borrow_mut().insert(name.to_string(), value);
+            Ok(())
+        }
+        _ => Err(BsError::new("T-214", "expected a struct value")),
     }
 }
 
@@ -1145,8 +1166,8 @@ fn build_math_module() -> Value {
         let fname = format!("Math.{}", name);
         m.insert(
             name.into(),
-            native(&fname, &[], move |args, _| {
-                let v = arg_at(args, 0, &fname)?;
+            native(&fname.clone(), &[], move |args, _| {
+                let v = arg_at(&args, 0, &fname)?;
                 match v {
                     Value::Quantity { val, unit }
                         if matches!(name, "sin" | "cos" | "tan" | "asin" | "acos" | "atan") =>
@@ -1196,9 +1217,9 @@ fn build_math_module() -> Value {
         let fname = format!("Math.{}", name);
         m.insert(
             name.into(),
-            native(&fname, &[], move |args, _| {
-                let a = number(arg_at(args, 0, &fname)?)?;
-                let b = number(arg_at(args, 1, &fname)?)?;
+            native(&fname.clone(), &[], move |args, _| {
+                let a = number(arg_at(&args, 0, &fname)?)?;
+                let b = number(arg_at(&args, 1, &fname)?)?;
                 Ok(Value::Float(f(a, b)))
             }),
         );
@@ -1207,9 +1228,9 @@ fn build_math_module() -> Value {
     m.insert(
         "clamp".into(),
         native("Math.clamp", &[], |args, _| {
-            let v = number(arg_at(args, 0, "Math.clamp")?)?;
-            let lo = number(arg_at(args, 1, "Math.clamp")?)?;
-            let hi = number(arg_at(args, 2, "Math.clamp")?)?;
+            let v = number(arg_at(&args, 0, "Math.clamp")?)?;
+            let lo = number(arg_at(&args, 1, "Math.clamp")?)?;
+            let hi = number(arg_at(&args, 2, "Math.clamp")?)?;
             Ok(Value::Float(v.max(lo).min(hi)))
         }),
     );
@@ -1219,14 +1240,14 @@ fn build_math_module() -> Value {
     m.insert(
         "sum".into(),
         native("Math.sum", &[], |args, _| {
-            let items = elements(arg_at(args, 0, "Math.sum")?)?;
+            let items = elements(arg_at(&args, 0, "Math.sum")?)?;
             sum_values(&items, "Math.sum")
         }),
     );
     m.insert(
         "mean".into(),
         native("Math.mean", &[], |args, _| {
-            let items = elements(arg_at(args, 0, "Math.mean")?)?;
+            let items = elements(arg_at(&args, 0, "Math.mean")?)?;
             if items.is_empty() {
                 return Err(BsError::new("R-101", "Math.mean of empty sequence"));
             }
@@ -1243,7 +1264,7 @@ fn build_math_module() -> Value {
     m.insert(
         "median".into(),
         native("Math.median", &[], |args, _| {
-            let mut items: Vec<f64> = elements(arg_at(args, 0, "Math.median")?)?
+            let mut items: Vec<f64> = elements(arg_at(&args, 0, "Math.median")?)?
                 .iter()
                 .map(number)
                 .collect::<BsResult<_>>()?;
@@ -1263,7 +1284,7 @@ fn build_math_module() -> Value {
     m.insert(
         "variance".into(),
         native("Math.variance", &[], |args, _| {
-            let items = elements(arg_at(args, 0, "Math.variance")?)?;
+            let items = elements(arg_at(&args, 0, "Math.variance")?)?;
             if items.len() < 2 {
                 return Err(BsError::new("R-101", "Math.variance needs >= 2 samples"));
             }
@@ -1280,7 +1301,7 @@ fn build_math_module() -> Value {
     m.insert(
         "stddev".into(),
         native("Math.stddev", &[], |args, _| {
-            let variance = number(arg_at(args, 0, "Math.stddev")?)?;
+            let variance = number(arg_at(&args, 0, "Math.stddev")?)?;
             Ok(Value::Float(variance.sqrt()))
         }),
     );
@@ -1289,8 +1310,8 @@ fn build_math_module() -> Value {
     m.insert(
         "dot".into(),
         native("Math.dot", &[], |args, _| {
-            let a = elements(arg_at(args, 0, "Math.dot")?)?;
-            let b = elements(arg_at(args, 1, "Math.dot")?)?;
+            let a = elements(arg_at(&args, 0, "Math.dot")?)?;
+            let b = elements(arg_at(&args, 1, "Math.dot")?)?;
             if a.len() != b.len() {
                 return Err(BsError::new("T-214", "Math.dot: vector arity mismatch"));
             }
@@ -1319,8 +1340,8 @@ fn build_math_module() -> Value {
     m.insert(
         "cross".into(),
         native("Math.cross", &[], |args, _| {
-            let a = elements(arg_at(args, 0, "Math.cross")?)?;
-            let b = elements(arg_at(args, 1, "Math.cross")?)?;
+            let a = elements(arg_at(&args, 0, "Math.cross")?)?;
+            let b = elements(arg_at(&args, 1, "Math.cross")?)?;
             if a.len() != 3 || b.len() != 3 {
                 return Err(BsError::new("T-214", "Math.cross expects two 3-vectors"));
             }
@@ -1336,7 +1357,7 @@ fn build_math_module() -> Value {
     m.insert(
         "norm".into(),
         native("Math.norm", &[], |args, _| {
-            let a = elements(arg_at(args, 0, "Math.norm")?)?;
+            let a = elements(arg_at(&args, 0, "Math.norm")?)?;
             let sum: f64 = a.iter().map(number).collect::<BsResult<Vec<_>>>()?
                 .into_iter().map(|x| x * x).sum();
             Ok(Value::Float(sum.sqrt()))
@@ -1345,8 +1366,8 @@ fn build_math_module() -> Value {
     m.insert(
         "distance".into(),
         native("Math.distance", &[], |args, _| {
-            let a = elements(arg_at(args, 0, "Math.distance")?)?;
-            let b = elements(arg_at(args, 1, "Math.distance")?)?;
+            let a = elements(arg_at(&args, 0, "Math.distance")?)?;
+            let b = elements(arg_at(&args, 1, "Math.distance")?)?;
             if a.len() != b.len() {
                 return Err(BsError::new("T-214", "Math.distance: arity mismatch"));
             }
@@ -1368,7 +1389,7 @@ fn build_math_module() -> Value {
     m.insert(
         "transpose".into(),
         native("Math.transpose", &[], |args, _| {
-            let rows = elements(arg_at(args, 0, "Math.transpose")?)?;
+            let rows = elements(arg_at(&args, 0, "Math.transpose")?)?;
             let mut matrix = Vec::new();
             for row in &rows {
                 matrix.push(elements(row)?);
@@ -1389,8 +1410,8 @@ fn build_math_module() -> Value {
     m.insert(
         "mat_mul".into(),
         native("Math.mat_mul", &[], |args, _| {
-            let a = elements(arg_at(args, 0, "Math.mat_mul")?)?;
-            let b = elements(arg_at(args, 1, "Math.mat_mul")?)?;
+            let a = elements(arg_at(&args, 0, "Math.mat_mul")?)?;
+            let b = elements(arg_at(&args, 1, "Math.mat_mul")?)?;
             let mut left = Vec::new();
             for row in &a { left.push(elements(row)?); }
             let mut right = Vec::new();
@@ -1419,17 +1440,17 @@ fn build_math_module() -> Value {
     m.insert(
         "fixed".into(),
         native("Math.fixed", &[], |args, _| {
-            let places = int_at(args, 1, "Math.fixed").unwrap_or(3).max(0) as u32;
+            let places = int_at(&args, 1, "Math.fixed").unwrap_or(3).max(0) as u32;
             let scale = 10i64.pow(places);
-            Ok(Value::Int((number(arg_at(args, 0, "Math.fixed")?)? * scale as f64).round() as i64))
+            Ok(Value::Int((number(arg_at(&args, 0, "Math.fixed")?)? * scale as f64).round() as i64))
         }),
     );
     m.insert(
         "unfixed".into(),
         native("Math.unfixed", &[], |args, _| {
-            let places = int_at(args, 1, "Math.unfixed").unwrap_or(3).max(0) as u32;
+            let places = int_at(&args, 1, "Math.unfixed").unwrap_or(3).max(0) as u32;
             let scale = 10f64.powi(places as i32);
-            Ok(Value::Float(int_at(args, 0, "Math.unfixed")? as f64 / scale))
+            Ok(Value::Float(int_at(&args, 0, "Math.unfixed")? as f64 / scale))
         }),
     );
     Value::Module(Rc::new(m))
@@ -1556,13 +1577,302 @@ fn build_collections_module() -> Value {
     m.insert(
         "Set".into(),
         native("std/collections.Set", &[], |args, _| {
-            Ok(Value::Set(Rc::new(RefCell::new(args))))
+            let mut unique = Vec::new();
+            for v in args {
+                if !unique.contains(&v) {
+                    unique.push(v);
+                }
+            }
+            Ok(Value::Set(Rc::new(RefCell::new(unique))))
         }),
     );
     m.insert(
         "Table".into(),
         native("std/collections.Table", &[], |_, _| {
             Ok(Value::Store(Rc::new(RefCell::new(StoreData::new(100)))))
+        }),
+    );
+
+    // Queue: bounded FIFO with an explicit capacity (Ch. 11/26). A full queue
+    // is a Result error, never a silent drop.
+    m.insert(
+        "Queue".into(),
+        native("std/collections.Queue", &[], |args, _| {
+            let cap = args.first().map(number).transpose()?.unwrap_or(16.0) as i64;
+            if cap <= 0 {
+                return Err(BsError::new("R-101", "Queue capacity must be positive"));
+            }
+            Ok(struct_value(
+                "Queue",
+                vec![
+                    ("items", list_value(Vec::new())),
+                    ("capacity", Value::Int(cap)),
+                ],
+            ))
+        }),
+    );
+    m.insert(
+        "push".into(),
+        native("std/collections.push", &[], |args, _| {
+            let q = arg_at(&args, 0, "Queue.push")?;
+            let items = match field(q, "items")? {
+                Value::List(l) => l.clone(),
+                _ => return Err(BsError::new("T-214", "Queue.items is not a List")),
+            };
+            let cap = number(&field(q, "capacity")?)? as usize;
+            if items.borrow().len() >= cap {
+                return Ok(err_value("QueueFull: queue has reached its declared capacity"));
+            }
+            items.borrow_mut().push(arg_at(&args, 1, "Queue.push")?.clone());
+            Ok(ok_value(Value::UnitLit))
+        }),
+    );
+    m.insert(
+        "pop".into(),
+        native("std/collections.pop", &[], |args, _| {
+            let q = arg_at(&args, 0, "Queue.pop")?;
+            let items = match field(q, "items")? {
+                Value::List(l) => l.clone(),
+                _ => return Err(BsError::new("T-214", "Queue.items is not a List")),
+            };
+            let mut items = items.borrow_mut();
+            Ok(if items.is_empty() {
+                Value::Option(None)
+            } else {
+                Value::Option(Some(Box::new(items.remove(0))))
+            })
+        }),
+    );
+    m.insert(
+        "peek".into(),
+        native("std/collections.peek", &[], |args, _| {
+            let items = field(arg_at(&args, 0, "Queue.peek")?, "items")?;
+            match items {
+                Value::List(l) => Ok(match l.borrow().first() {
+                    Some(v) => Value::Option(Some(Box::new(v.clone()))),
+                    None => Value::Option(None),
+                }),
+                _ => Err(BsError::new("T-214", "Queue.items is not a List")),
+            }
+        }),
+    );
+
+    // Priority queue: `push(q, item, priority)` pops the lowest priority.
+    m.insert(
+        "PriorityQueue".into(),
+        native("std/collections.PriorityQueue", &[], |_, _| {
+            Ok(struct_value(
+                "PriorityQueue",
+                vec![("items", list_value(Vec::new()))],
+            ))
+        }),
+    );
+    m.insert(
+        "push_priority".into(),
+        native("std/collections.push_priority", &[], |args, _| {
+            let q = arg_at(&args, 0, "Queue.push_priority")?;
+            let item = arg_at(&args, 1, "Queue.push_priority")?.clone();
+            let priority = number(arg_at(&args, 2, "Queue.push_priority")?)?;
+            let entry = struct_value(
+                "PriorityEntry",
+                vec![("item", item), ("priority", Value::Float(priority))],
+            );
+            match field(q, "items")? {
+                Value::List(l) => l.borrow_mut().push(entry),
+                _ => return Err(BsError::new("T-214", "PriorityQueue.items is not a List")),
+            }
+            Ok(Value::UnitLit)
+        }),
+    );
+    m.insert(
+        "pop_priority".into(),
+        native("std/collections.pop_priority", &[], |args, _| {
+            let q = arg_at(&args, 0, "Queue.pop_priority")?;
+            let items = match field(q, "items")? {
+                Value::List(l) => l.clone(),
+                _ => return Err(BsError::new("T-214", "PriorityQueue.items is not a List")),
+            };
+            let mut items = items.borrow_mut();
+            if items.is_empty() {
+                return Ok(Value::Option(None));
+            }
+            let min = items
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    number(&field(a, "priority").unwrap_or(Value::Float(0.0)))
+                        .unwrap_or(0.0)
+                        .partial_cmp(&number(&field(b, "priority").unwrap_or(Value::Float(0.0))).unwrap_or(0.0))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|(i, _)| i)
+                .unwrap();
+            let entry = items.remove(min);
+            Ok(Value::Option(Some(Box::new(field(&entry, "item")?))))
+        }),
+    );
+
+    // Index: a secondary index over rows, keyed by one field.
+    m.insert(
+        "Index".into(),
+        native("std/collections.Index", &[], |args, _| {
+            let rows = elements(arg_at(&args, 0, "Index.build")?)?;
+            let key = str_at(&args, 1, "Index.build")?;
+            let mut index: Vec<(Value, Value)> = Vec::new();
+            for row in &rows {
+                let k = field(row, key)?.display_str();
+                let entry = index
+                    .iter_mut()
+                    .find(|(existing, _)| existing.display_str() == k);
+                match entry {
+                    Some((_, Value::List(bucket))) => bucket.borrow_mut().push(row.clone()),
+                    Some((_, existing)) => {
+                        *existing = list_value(vec![existing.clone(), row.clone()]);
+                    }
+                    None => index.push((
+                        Value::Str(k),
+                        list_value(vec![row.clone()]),
+                    )),
+                }
+            }
+            Ok(Value::Map(Rc::new(RefCell::new(index))))
+        }),
+    );
+    m.insert(
+        "lookup".into(),
+        native("std/collections.lookup", &[], |args, _| {
+            let idx = match arg_at(&args, 0, "Index.lookup")? {
+                Value::Map(m) => m,
+                other => return Err(BsError::new("T-214", format!("expected index, found {}", other.type_name()))),
+            };
+            let key = arg_at(&args, 1, "Index.lookup")?.display_str();
+            let found = idx
+                .borrow()
+                .iter()
+                .find(|(k, _)| k.display_str() == key)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| list_value(Vec::new()));
+            Ok(found)
+        }),
+    );
+
+    // CRDT grow-only counter: merge is a pointwise max, so replicas converge.
+    m.insert(
+        "GCounter".into(),
+        native("std/collections.GCounter", &[], |_, _| {
+            Ok(struct_value(
+                "GCounter",
+                vec![("counts", Value::Map(Rc::new(RefCell::new(Vec::new()))))],
+            ))
+        }),
+    );
+    m.insert(
+        "increment".into(),
+        native("std/collections.increment", &[], |args, _| {
+            let counter = arg_at(&args, 0, "GCounter.increment")?;
+            let replica = arg_at(&args, 1, "GCounter.increment")?.display_str();
+            let delta = int_at(&args, 2, "GCounter.increment").unwrap_or(1);
+            if delta < 0 {
+                return Err(BsError::new("R-101", "GCounter cannot decrement"));
+            }
+            let counts = match field(counter, "counts")? {
+                Value::Map(m) => m.clone(),
+                _ => return Err(BsError::new("T-214", "GCounter.counts is not a Map")),
+            };
+            let mut counts = counts.borrow_mut();
+            if let Some(entry) = counts.iter_mut().find(|(k, _)| k.display_str() == replica) {
+                match &mut entry.1 {
+                    Value::Int(n) => *n += delta,
+                    _ => entry.1 = Value::Int(delta),
+                }
+            } else {
+                counts.push((Value::Str(replica), Value::Int(delta)));
+            }
+            Ok(Value::UnitLit)
+        }),
+    );
+    m.insert(
+        "value".into(),
+        native("std/collections.value", &[], |args, _| {
+            let counter = arg_at(&args, 0, "GCounter.value")?;
+            let total = match field(counter, "counts")? {
+                Value::Map(m) => m
+                    .borrow()
+                    .iter()
+                    .map(|(_, v)| number(v).unwrap_or(0.0))
+                    .sum::<f64>(),
+                _ => 0.0,
+            };
+            Ok(Value::Int(total as i64))
+        }),
+    );
+    m.insert(
+        "merge".into(),
+        native("std/collections.merge", &[], |args, _| {
+            let a = arg_at(&args, 0, "GCounter.merge")?;
+            let b = arg_at(&args, 1, "GCounter.merge")?;
+            let left = match field(a, "counts")? { Value::Map(m) => m.clone(), _ => return Err(BsError::new("T-214", "not a counter")) };
+            let right = match field(b, "counts")? { Value::Map(m) => m.clone(), _ => return Err(BsError::new("T-214", "not a counter")) };
+            let mut merged: Vec<(Value, Value)> = Vec::new();
+            for (k, v) in left.borrow().iter().chain(right.borrow().iter()) {
+                let key = k.display_str();
+                let val = number(v)? as i64;
+                if let Some((_, Value::Int(existing))) = merged.iter_mut().find(|(mk, _)| mk.display_str() == key) {
+                    *existing = (*existing).max(val);
+                } else {
+                    merged.push((Value::Str(key), Value::Int(val)));
+                }
+            }
+            Ok(struct_value("GCounter", vec![("counts", Value::Map(Rc::new(RefCell::new(merged))))]))
+        }),
+    );
+
+    // Pure sequence helpers used across scripts.
+    m.insert(
+        "reverse".into(),
+        native("std/collections.reverse", &[], |args, _| {
+            let mut items = elements(arg_at(&args, 0, "reverse")?)?;
+            items.reverse();
+            Ok(list_value(items))
+        }),
+    );
+    m.insert(
+        "unique".into(),
+        native("std/collections.unique", &[], |args, _| {
+            let items = elements(arg_at(&args, 0, "unique")?)?;
+            let mut out = Vec::new();
+            for v in items {
+                if !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+            Ok(list_value(out))
+        }),
+    );
+    m.insert(
+        "chunk".into(),
+        native("std/collections.chunk", &[], |args, _| {
+            let items = elements(arg_at(&args, 0, "chunk")?)?;
+            let size = int_at(&args, 1, "chunk")?.max(1) as usize;
+            Ok(list_value(
+                items
+                    .chunks(size)
+                    .map(|c| list_value(c.to_vec()))
+                    .collect(),
+            ))
+        }),
+    );
+    m.insert(
+        "zip".into(),
+        native("std/collections.zip", &[], |args, _| {
+            let a = elements(arg_at(&args, 0, "zip")?)?;
+            let b = elements(arg_at(&args, 1, "zip")?)?;
+            Ok(list_value(
+                a.into_iter()
+                    .zip(b)
+                    .map(|(x, y)| Value::Tuple(vec![x, y]))
+                    .collect(),
+            ))
         }),
     );
     Value::Module(Rc::new(m))
