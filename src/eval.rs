@@ -4,9 +4,7 @@ use crate::diagnostic::{BsError, BsResult, Span};
 use crate::parser::Parser;
 use crate::stdlib::{install_prelude, load_std_module};
 use crate::units::{parse_unit_with_registry, Unit, UnitRegistry};
-use crate::value::{
-    AuditRecord, DerivedNode, EffectNode, Env, RevocationSet, StoreData, Value,
-};
+use crate::value::{AuditRecord, DerivedNode, EffectNode, Env, RevocationSet, StoreData, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,6 +24,52 @@ pub struct TestReport {
     pub name: String,
     pub passed: bool,
     pub error: Option<String>,
+}
+
+fn exported_module_names(prog: &Program) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for item in &prog.items {
+        if !item.exported {
+            continue;
+        }
+        let name = match &item.kind {
+            ItemKind::Fn(f) => Some(f.name.as_str()),
+            ItemKind::Struct { name, .. }
+            | ItemKind::Enum { name, .. }
+            | ItemKind::Trait { name, .. }
+            | ItemKind::UnitDecl { name, .. }
+            | ItemKind::TypeAlias { name, .. }
+            | ItemKind::Impl { target: name, .. } => Some(name.as_str()),
+            ItemKind::Const { name, .. }
+            | ItemKind::Let { name, .. }
+            | ItemKind::State { name, .. }
+            | ItemKind::Store { name, .. }
+            | ItemKind::Derived { name, .. }
+            | ItemKind::Lens { name, .. } => Some(name.as_str()),
+            ItemKind::Validator { fn_name, .. } => Some(fn_name.as_str()),
+            ItemKind::RelDecl(r) => Some(r.name.as_str()),
+            ItemKind::SessionDecl(r) => Some(r.name.as_str()),
+            ItemKind::ServiceDecl(r) => Some(r.name.as_str()),
+            ItemKind::ProductDecl(r) => Some(r.name.as_str()),
+            ItemKind::CatalogueDecl(r) => Some(r.name.as_str()),
+            ItemKind::CapabilityDecl(r) => Some(r.name.as_str()),
+            ItemKind::Component(r) => Some(r.name.as_str()),
+            ItemKind::Behavior(r) => Some(r.name.as_str()),
+            ItemKind::Mixin(r) => Some(r.name.as_str()),
+            ItemKind::ViewDecl(r) => Some(r.name.as_str()),
+            ItemKind::TokensDecl(r) => Some(r.name.as_str()),
+            ItemKind::Stmt(Stmt::Let { name, .. } | Stmt::State { name, .. }) => {
+                Some(name.as_str())
+            }
+            ItemKind::Stmt(_) => None,
+            ItemKind::MigrateDecl(_) | ItemKind::Test { .. } | ItemKind::Property { .. } => None,
+            ItemKind::Effect { .. } => None,
+        };
+        if let Some(name) = name {
+            names.insert(name.to_string());
+        }
+    }
+    names
 }
 
 pub struct Runtime {
@@ -51,6 +95,7 @@ pub struct Runtime {
     pub script_dir: PathBuf,
     pub script_args: Vec<String>,
     pub loaded_modules: HashMap<PathBuf, Value>,
+    pub loading_modules: HashSet<PathBuf>,
     pub tests: Vec<(String, Block, Rc<RefCell<Env>>)>,
     pub capture_output: Option<String>,
 }
@@ -89,6 +134,7 @@ impl Runtime {
             script_dir,
             script_args: Vec::new(),
             loaded_modules: HashMap::new(),
+            loading_modules: HashSet::new(),
             tests: Vec::new(),
             capture_output: None,
         }
@@ -144,7 +190,10 @@ impl Runtime {
         }
         let mut err = BsError::new(
             "E-401",
-            format!("capability '{}' is required here but not granted in 'uses {{ ... }}'", cap),
+            format!(
+                "capability '{}' is required here but not granted in 'uses {{ ... }}'",
+                cap
+            ),
         );
         if let Some(s) = span {
             err = err.with_span(s);
@@ -299,7 +348,12 @@ impl Runtime {
                             func: Rc::new(move |args, rt| {
                                 let cand = args.into_iter().next().unwrap_or(Value::UnitLit);
                                 let child = Env::child(rt.global.clone());
-                                child.borrow_mut().define("self".into(), cand.clone(), false, false);
+                                child.borrow_mut().define(
+                                    "self".into(),
+                                    cand.clone(),
+                                    false,
+                                    false,
+                                );
                                 let ok = rt.eval_expr_val(&pred_c, &child)?.is_truthy()?;
                                 if ok {
                                     Ok(Value::Result(Ok(Box::new(cand))))
@@ -313,8 +367,12 @@ impl Runtime {
                             }),
                         },
                     );
-                    env.borrow_mut()
-                        .define(name.clone(), Value::Module(Rc::new(tmod)), false, false);
+                    env.borrow_mut().define(
+                        name.clone(),
+                        Value::Module(Rc::new(tmod)),
+                        false,
+                        false,
+                    );
                 }
                 ItemKind::TypeAlias { .. } | ItemKind::Trait { .. } | ItemKind::MigrateDecl(_) => {}
                 ItemKind::Validator {
@@ -324,36 +382,47 @@ impl Runtime {
                     cost_bound,
                     body,
                 } => {
-                    let bound = if let Some(ce) = cost_bound {
-                        self.eval_expr_val(ce, env).ok().and_then(|v| v.as_f64().ok()).map(|f| f as usize)
-                    } else {
-                        None
-                    };
                     let ps = params.clone();
                     let b = body.clone();
+                    let cost_bound = cost_bound.clone();
                     let key = format!("{}.{}", type_name, fn_name);
                     let vfn = Value::NativeFn {
                         name: key.clone(),
                         required_caps: Vec::new(),
                         func: Rc::new(move |args, rt| {
-                            if let Some(max_fuel) = bound {
-                                if let Some(first) = args.first() {
-                                    let len = match first {
-                                        Value::Str(s) => s.len(),
-                                        Value::List(l) => l.borrow().len(),
-                                        _ => 1,
-                                    };
-                                    if len > max_fuel {
-                                        return Err(BsError::new(
-                                            "K-503",
-                                            format!("BudgetExceeded: validator exceeded cost bound {}", max_fuel),
-                                        ));
-                                    }
-                                }
-                            }
                             let cenv = Env::child(rt.global.clone());
-                            for (p, a) in ps.iter().zip(args.into_iter()) {
-                                cenv.borrow_mut().define(p.name.clone(), a, false, false);
+                            for (p, a) in ps.iter().zip(args.iter()) {
+                                cenv.borrow_mut()
+                                    .define(p.name.clone(), a.clone(), false, false);
+                            }
+                            if let Some(cost_expr) = &cost_bound {
+                                let allowed = rt.eval_expr_val(cost_expr, &cenv)?
+                                    .as_f64()
+                                    .map_err(|_| BsError::new(
+                                        "K-503",
+                                        "BudgetExceeded: validator cost bound did not evaluate to a number",
+                                    ))?;
+                                if !allowed.is_finite() || allowed < 0.0 {
+                                    return Err(BsError::new(
+                                        "K-503",
+                                        "BudgetExceeded: validator cost bound must be a finite, non-negative number",
+                                    ));
+                                }
+                                let input_cost: f64 = args
+                                    .iter()
+                                    .map(|arg| match arg {
+                                        Value::Str(s) => s.len() as f64,
+                                        Value::List(l) => l.borrow().len() as f64,
+                                        Value::Map(m) => m.borrow().len() as f64,
+                                        _ => 1.0,
+                                    })
+                                    .sum();
+                                if input_cost > allowed {
+                                    return Err(BsError::new(
+                                        "K-503",
+                                        format!("BudgetExceeded: validator input cost {} exceeded cost bound {}", input_cost as usize, allowed as usize),
+                                    ));
+                                }
                             }
                             match rt.eval_block(&b, &cenv)? {
                                 Control::Val(v) | Control::Return(v) => Ok(v),
@@ -399,8 +468,12 @@ impl Runtime {
                             );
                         }
                     }
-                    env.borrow_mut()
-                        .define(name.clone(), Value::Module(Rc::new(mod_map)), false, false);
+                    env.borrow_mut().define(
+                        name.clone(),
+                        Value::Module(Rc::new(mod_map)),
+                        false,
+                        false,
+                    );
                 }
                 ItemKind::Impl {
                     target, methods, ..
@@ -414,8 +487,7 @@ impl Runtime {
                             is_diff,
                             env: env.clone(),
                         };
-                        self.methods
-                            .insert((target.clone(), m.name.clone()), val);
+                        self.methods.insert((target.clone(), m.name.clone()), val);
                     }
                 }
                 ItemKind::Fn(f) => {
@@ -454,8 +526,12 @@ impl Runtime {
                             }),
                         },
                     );
-                    env.borrow_mut()
-                        .define(r.name.clone(), Value::Module(Rc::new(m)), false, false);
+                    env.borrow_mut().define(
+                        r.name.clone(),
+                        Value::Module(Rc::new(m)),
+                        false,
+                        false,
+                    );
                 }
                 ItemKind::CatalogueDecl(cat) => {
                     let mut cmod = HashMap::new();
@@ -498,8 +574,12 @@ impl Runtime {
                             },
                         );
                     }
-                    env.borrow_mut()
-                        .define(cat.name.clone(), Value::Module(Rc::new(cmod)), false, false);
+                    env.borrow_mut().define(
+                        cat.name.clone(),
+                        Value::Module(Rc::new(cmod)),
+                        false,
+                        false,
+                    );
                 }
                 ItemKind::SessionDecl(sess) => {
                     let mut smod = HashMap::new();
@@ -509,8 +589,12 @@ impl Runtime {
                         .map(|(r, _)| Value::Str(r.clone()))
                         .collect();
                     smod.insert("roles".into(), Value::List(Rc::new(RefCell::new(roles))));
-                    env.borrow_mut()
-                        .define(sess.name.clone(), Value::Module(Rc::new(smod)), false, false);
+                    env.borrow_mut().define(
+                        sess.name.clone(),
+                        Value::Module(Rc::new(smod)),
+                        false,
+                        false,
+                    );
                 }
                 ItemKind::TokensDecl(toks) => {
                     let mut tmod = HashMap::new();
@@ -523,8 +607,12 @@ impl Runtime {
                         }
                         tmod.insert(gname.clone(), Value::Module(Rc::new(gmap)));
                     }
-                    env.borrow_mut()
-                        .define(toks.name.clone(), Value::Module(Rc::new(tmod)), false, false);
+                    env.borrow_mut().define(
+                        toks.name.clone(),
+                        Value::Module(Rc::new(tmod)),
+                        false,
+                        false,
+                    );
                 }
                 ItemKind::Component(_)
                 | ItemKind::Behavior(_)
@@ -584,8 +672,11 @@ impl Runtime {
     fn load_import(&mut self, imp: &ImportDecl, env: &Rc<RefCell<Env>>) -> BsResult<()> {
         let module_val = if imp.from.starts_with("std/") {
             load_std_module(&imp.from).ok_or_else(|| {
-                BsError::new("N-201", format!("unknown standard library module '{}'", imp.from))
-                    .with_span(imp.span)
+                BsError::new(
+                    "N-201",
+                    format!("unknown standard library module '{}'", imp.from),
+                )
+                .with_span(imp.span)
             })?
         } else {
             let rel = if imp.from.ends_with(".bs") || imp.from.ends_with(".bst") {
@@ -603,6 +694,12 @@ impl Runtime {
             })?;
             if let Some(cached) = self.loaded_modules.get(&canon) {
                 cached.clone()
+            } else if self.loading_modules.contains(&canon) {
+                return Err(BsError::new(
+                    "N-202",
+                    format!("circular module import detected for '{}'", imp.from),
+                )
+                .with_span(imp.span));
             } else {
                 let src = std::fs::read_to_string(&canon).map_err(|e| {
                     BsError::new("N-201", format!("cannot read '{}': {}", canon.display(), e))
@@ -610,18 +707,22 @@ impl Runtime {
                 })?;
                 let sub_prog = Parser::parse_source(&src)
                     .map_err(|e| e.with_file(canon.display().to_string()))?;
+                let exported_names = exported_module_names(&sub_prog);
                 let prev_dir = std::mem::replace(
                     &mut self.script_dir,
                     canon.parent().unwrap_or(Path::new(".")).to_path_buf(),
                 );
+                self.loading_modules.insert(canon.clone());
                 let mod_env = Env::child(self.global.clone());
                 let res = self.eval_program_in(&sub_prog, &mod_env, false);
                 self.script_dir = prev_dir;
+                self.loading_modules.remove(&canon);
                 res?;
                 let exports: HashMap<String, Value> = mod_env
                     .borrow()
                     .vars
                     .iter()
+                    .filter(|(name, _)| exported_names.contains(*name))
                     .map(|(k, b)| (k.clone(), b.value.clone()))
                     .collect();
                 let m = Value::Module(Rc::new(exports));
@@ -1010,7 +1111,9 @@ impl Runtime {
             ExprKind::RawStr(s) => Ok(Control::Val(Value::Str(s.clone()))),
             ExprKind::Bytes(b) => Ok(Control::Val(Value::Bytes(b.clone()))),
             ExprKind::UnitLit => Ok(Control::Val(Value::UnitLit)),
-            ExprKind::TokenRef { group, name } => Ok(Control::Val(Value::Str(format!("${}.{}", group, name)))),
+            ExprKind::TokenRef { group, name } => {
+                Ok(Control::Val(Value::Str(format!("${}.{}", group, name))))
+            }
             ExprKind::Start(inner) => {
                 let v = self.eval_expr_val(inner, env)?;
                 Ok(Control::Val(Value::Task(Box::new(v))))
@@ -1022,7 +1125,11 @@ impl Runtime {
                     other => other,
                 }))
             }
-            ExprKind::Declassify { tier, expr: inner, why } => {
+            ExprKind::Declassify {
+                tier,
+                expr: inner,
+                why,
+            } => {
                 self.require_cap("Audit", Some(span))?;
                 let v = self.eval_expr_val(inner, env)?;
                 self.audit_log.push(AuditRecord {
@@ -1071,7 +1178,10 @@ impl Runtime {
                 if let Some(dval) = self.get_or_update_derived(name)? {
                     return Ok(Control::Val(dval));
                 }
-                Err(BsError::new("N-201", format!("undefined identifier '{}'", name)).with_span(span))
+                Err(
+                    BsError::new("N-201", format!("undefined identifier '{}'", name))
+                        .with_span(span),
+                )
             }
             ExprKind::List(elems) => {
                 let mut out = Vec::with_capacity(elems.len());
@@ -1245,7 +1355,9 @@ impl Runtime {
                     other => return Ok(other),
                 };
                 let (Value::Int(a), Value::Int(b)) = (sv, ev) else {
-                    return Err(BsError::new("T-214", "range bounds must be integers").with_span(span));
+                    return Err(
+                        BsError::new("T-214", "range bounds must be integers").with_span(span)
+                    );
                 };
                 let items: Vec<Value> = if *inclusive {
                     (a..=b).map(Value::Int).collect()
@@ -1259,7 +1371,9 @@ impl Runtime {
                     Control::Val(v) => v,
                     other => return Ok(other),
                 };
-                let v = self.eval_field(&recv, name).map_err(|e| e.with_span(span))?;
+                let v = self
+                    .eval_field(&recv, name)
+                    .map_err(|e| e.with_span(span))?;
                 Ok(Control::Val(v))
             }
             ExprKind::Index { expr, index } => {
@@ -1322,8 +1436,11 @@ impl Runtime {
                                     } else {
                                         None
                                     };
-                                    let rows = self.datalog.query_predicate(rname, bound.as_ref())?;
-                                    return Ok(Control::Val(Value::List(Rc::new(RefCell::new(rows)))));
+                                    let rows =
+                                        self.datalog.query_predicate(rname, bound.as_ref())?;
+                                    return Ok(Control::Val(Value::List(Rc::new(RefCell::new(
+                                        rows,
+                                    )))));
                                 }
                             }
                         }
@@ -1508,7 +1625,8 @@ impl Runtime {
                             rhs
                         } else {
                             let cur = f.get(name).cloned().ok_or_else(|| {
-                                BsError::new("R-105", format!("no field '{}'", name)).with_span(span)
+                                BsError::new("R-105", format!("no field '{}'", name))
+                                    .with_span(span)
                             })?;
                             apply_compound_op(op, cur, rhs).map_err(|e| e.with_span(span))?
                         };
@@ -1528,7 +1646,9 @@ impl Runtime {
                 match recv {
                     Value::List(l) => {
                         let Value::Int(i) = idx else {
-                            return Err(BsError::new("T-214", "list index must be int").with_span(span));
+                            return Err(
+                                BsError::new("T-214", "list index must be int").with_span(span)
+                            );
                         };
                         let mut vec = l.borrow_mut();
                         let ui = if i < 0 {
@@ -1537,7 +1657,9 @@ impl Runtime {
                             i as usize
                         };
                         if ui >= vec.len() {
-                            return Err(BsError::new("R-106", "list index out of bounds").with_span(span));
+                            return Err(
+                                BsError::new("R-106", "list index out of bounds").with_span(span)
+                            );
                         }
                         let new_val = if op == AssignOp::Assign {
                             rhs
@@ -1574,12 +1696,7 @@ impl Runtime {
         }
     }
 
-    pub fn call_value(
-        &mut self,
-        func: Value,
-        args: Vec<Value>,
-        span: Span,
-    ) -> BsResult<Value> {
+    pub fn call_value(&mut self, func: Value, args: Vec<Value>, span: Span) -> BsResult<Value> {
         match func {
             Value::NativeFn {
                 required_caps,
@@ -1649,14 +1766,15 @@ impl Runtime {
 
     fn eval_field(&self, recv: &Value, name: &str) -> BsResult<Value> {
         match (recv, name) {
-            (Value::Module(m), _) => m.get(name).cloned().ok_or_else(|| {
-                BsError::new("R-105", format!("module has no member '{}'", name))
-            }),
-            (Value::Struct { fields, .. }, _) => {
-                fields.borrow().get(name).cloned().ok_or_else(|| {
-                    BsError::new("R-105", format!("struct has no field '{}'", name))
-                })
-            }
+            (Value::Module(m), _) => m
+                .get(name)
+                .cloned()
+                .ok_or_else(|| BsError::new("R-105", format!("module has no member '{}'", name))),
+            (Value::Struct { fields, .. }, _) => fields
+                .borrow()
+                .get(name)
+                .cloned()
+                .ok_or_else(|| BsError::new("R-105", format!("struct has no field '{}'", name))),
             (Value::Map(m), _) => {
                 if let Some((_, v)) = m
                     .borrow()
@@ -1674,9 +1792,9 @@ impl Runtime {
                 Err(BsError::new("R-105", format!("map has no key '{}'", name)))
             }
             (Value::Tuple(t), _) => {
-                let idx = name.parse::<usize>().map_err(|_| {
-                    BsError::new("R-105", format!("tuple has no field '{}'", name))
-                })?;
+                let idx = name
+                    .parse::<usize>()
+                    .map_err(|_| BsError::new("R-105", format!("tuple has no field '{}'", name)))?;
                 t.get(idx).cloned().ok_or_else(|| {
                     BsError::new("R-106", format!("tuple index {} out of bounds", idx))
                 })
@@ -1728,13 +1846,19 @@ impl Runtime {
                     *consumed.borrow_mut() = true;
                     Ok(*inner)
                 }
-                _ => Err(BsError::new("R-105", format!("Linear has no method '{}'", method))),
+                _ => Err(BsError::new(
+                    "R-105",
+                    format!("Linear has no method '{}'", method),
+                )),
             },
             Value::Cap(cap) => {
                 if self.is_cap_revoked(cap.id) {
                     return Err(BsError::new(
                         "E-403",
-                        format!("CapabilityRevoked: capability {} (id {}) was revoked", cap.cap_name, cap.id),
+                        format!(
+                            "CapabilityRevoked: capability {} (id {}) was revoked",
+                            cap.cap_name, cap.id
+                        ),
                     )
                     .with_span(span));
                 }
@@ -1783,89 +1907,107 @@ impl Runtime {
                     "use_scoped" => Ok(Value::Result(Ok(Box::new(Value::Str(
                         cap.scope.unwrap_or_else(|| "default".into()),
                     ))))),
-                    _ => Err(BsError::new("R-105", format!("Cap has no method '{}'", method))),
+                    _ => Err(BsError::new(
+                        "R-105",
+                        format!("Cap has no method '{}'", method),
+                    )),
                 }
             }
-            Value::Store(st) => match method {
-                "insert" => {
-                    let row = args.into_iter().next().ok_or_else(|| {
-                        BsError::new("R-101", "store.insert(row) expects 1 arg")
-                    })?;
-                    let key = if let Value::Struct { fields, .. } = &row {
-                        fields
+            Value::Store(st) => {
+                match method {
+                    "insert" => {
+                        let row = args.into_iter().next().ok_or_else(|| {
+                            BsError::new("R-101", "store.insert(row) expects 1 arg")
+                        })?;
+                        let key = if let Value::Struct { fields, .. } = &row {
+                            fields
+                                .borrow()
+                                .get("id")
+                                .cloned()
+                                .unwrap_or_else(|| Value::Int(st.borrow().rows.len() as i64))
+                        } else {
+                            Value::Int(st.borrow().rows.len() as i64)
+                        };
+                        let inv = st.borrow().invariant.clone();
+                        st.borrow_mut().snapshot();
+                        st.borrow_mut().rows.push((key, row));
+                        if let Some(inv_expr) = inv {
+                            let ok = self
+                                .eval_expr_val(&inv_expr, &self.global.clone())?
+                                .is_truthy()?;
+                            if !ok {
+                                st.borrow_mut().undo();
+                                return Err(BsError::new(
+                                    "R-601",
+                                    "store invariant violated; transaction rolled back",
+                                ));
+                            }
+                        }
+                        Ok(Value::UnitLit)
+                    }
+                    "get" => {
+                        let k = args
+                            .first()
+                            .ok_or_else(|| BsError::new("R-101", "store.get(key)"))?;
+                        let found = st
                             .borrow()
-                            .get("id")
-                            .cloned()
-                            .unwrap_or_else(|| Value::Int(st.borrow().rows.len() as i64))
-                    } else {
-                        Value::Int(st.borrow().rows.len() as i64)
-                    };
-                    let inv = st.borrow().invariant.clone();
-                    st.borrow_mut().snapshot();
-                    st.borrow_mut().rows.push((key, row));
-                    if let Some(inv_expr) = inv {
-                        let ok = self.eval_expr_val(&inv_expr, &self.global.clone())?.is_truthy()?;
-                        if !ok {
-                            st.borrow_mut().undo();
-                            return Err(BsError::new(
-                                "R-601",
-                                "store invariant violated; transaction rolled back",
-                            ));
+                            .rows
+                            .iter()
+                            .find(|(rk, _)| rk == k)
+                            .map(|(_, v)| v.clone());
+                        Ok(match found {
+                            Some(v) => Value::Option(Some(Box::new(v))),
+                            None => Value::Option(None),
+                        })
+                    }
+                    "remove" => {
+                        let k = args
+                            .first()
+                            .ok_or_else(|| BsError::new("R-101", "store.remove(key)"))?;
+                        st.borrow_mut().snapshot();
+                        let mut b = st.borrow_mut();
+                        if let Some(pos) = b.rows.iter().position(|(rk, _)| rk == k) {
+                            let (_, v) = b.rows.remove(pos);
+                            Ok(Value::Option(Some(Box::new(v))))
+                        } else {
+                            Ok(Value::Option(None))
                         }
                     }
-                    Ok(Value::UnitLit)
-                }
-                "get" => {
-                    let k = args.first().ok_or_else(|| BsError::new("R-101", "store.get(key)"))?;
-                    let found = st
-                        .borrow()
-                        .rows
-                        .iter()
-                        .find(|(rk, _)| rk == k)
-                        .map(|(_, v)| v.clone());
-                    Ok(match found {
-                        Some(v) => Value::Option(Some(Box::new(v))),
-                        None => Value::Option(None),
-                    })
-                }
-                "remove" => {
-                    let k = args.first().ok_or_else(|| BsError::new("R-101", "store.remove(key)"))?;
-                    st.borrow_mut().snapshot();
-                    let mut b = st.borrow_mut();
-                    if let Some(pos) = b.rows.iter().position(|(rk, _)| rk == k) {
-                        let (_, v) = b.rows.remove(pos);
-                        Ok(Value::Option(Some(Box::new(v))))
-                    } else {
-                        Ok(Value::Option(None))
+                    "values" => {
+                        let vals = st.borrow().rows.iter().map(|(_, v)| v.clone()).collect();
+                        Ok(Value::List(Rc::new(RefCell::new(vals))))
                     }
-                }
-                "values" => {
-                    let vals = st.borrow().rows.iter().map(|(_, v)| v.clone()).collect();
-                    Ok(Value::List(Rc::new(RefCell::new(vals))))
-                }
-                "ordered_by" => {
-                    let key_fn = args.into_iter().next().ok_or_else(|| {
-                        BsError::new("R-101", "ordered_by(fn) expects closure")
-                    })?;
-                    let vals: Vec<Value> = st.borrow().rows.iter().map(|(_, v)| v.clone()).collect();
-                    let mut keyed = Vec::with_capacity(vals.len());
-                    for v in vals {
-                        let k = self.call_value(key_fn.clone(), vec![v.clone()], span)?;
-                        keyed.push((k.display_str(), v));
+                    "ordered_by" => {
+                        let key_fn = args.into_iter().next().ok_or_else(|| {
+                            BsError::new("R-101", "ordered_by(fn) expects closure")
+                        })?;
+                        let vals: Vec<Value> =
+                            st.borrow().rows.iter().map(|(_, v)| v.clone()).collect();
+                        let mut keyed = Vec::with_capacity(vals.len());
+                        for v in vals {
+                            let k = self.call_value(key_fn.clone(), vec![v.clone()], span)?;
+                            keyed.push((k.display_str(), v));
+                        }
+                        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+                        Ok(Value::List(Rc::new(RefCell::new(
+                            keyed.into_iter().map(|(_, v)| v).collect(),
+                        ))))
                     }
-                    keyed.sort_by(|a, b| a.0.cmp(&b.0));
-                    Ok(Value::List(Rc::new(RefCell::new(
-                        keyed.into_iter().map(|(_, v)| v).collect(),
-                    ))))
+                    "undo" => Ok(Value::Bool(st.borrow_mut().undo())),
+                    "redo" => Ok(Value::Bool(st.borrow_mut().redo())),
+                    "len" => Ok(Value::Int(st.borrow().rows.len() as i64)),
+                    _ => Err(BsError::new(
+                        "R-105",
+                        format!("table has no method '{}'", method),
+                    )),
                 }
-                "undo" => Ok(Value::Bool(st.borrow_mut().undo())),
-                "redo" => Ok(Value::Bool(st.borrow_mut().redo())),
-                "len" => Ok(Value::Int(st.borrow().rows.len() as i64)),
-                _ => Err(BsError::new("R-105", format!("table has no method '{}'", method))),
-            },
+            }
             Value::Set(s) => match method {
                 "insert" => {
-                    let v = args.into_iter().next().ok_or_else(|| BsError::new("R-101", "Set.insert"))?;
+                    let v = args
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| BsError::new("R-101", "Set.insert"))?;
                     let mut b = s.borrow_mut();
                     if !b.contains(&v) {
                         b.push(v);
@@ -1875,23 +2017,34 @@ impl Runtime {
                     }
                 }
                 "contains" => {
-                    let v = args.first().ok_or_else(|| BsError::new("R-101", "Set.contains"))?;
+                    let v = args
+                        .first()
+                        .ok_or_else(|| BsError::new("R-101", "Set.contains"))?;
                     Ok(Value::Bool(s.borrow().contains(v)))
                 }
                 "len" => Ok(Value::Int(s.borrow().len() as i64)),
                 "to_list" => Ok(Value::List(Rc::new(RefCell::new(s.borrow().clone())))),
-                _ => Err(BsError::new("R-105", format!("Set has no method '{}'", method))),
+                _ => Err(BsError::new(
+                    "R-105",
+                    format!("Set has no method '{}'", method),
+                )),
             },
             Value::Stream(items) => match method {
                 "take" => {
-                    let n = args.first().and_then(|v| match v {
-                        Value::Int(i) => Some((*i).max(0) as usize),
-                        _ => None,
-                    }).unwrap_or(items.len());
+                    let n = args
+                        .first()
+                        .and_then(|v| match v {
+                            Value::Int(i) => Some((*i).max(0) as usize),
+                            _ => None,
+                        })
+                        .unwrap_or(items.len());
                     Ok(Value::Stream(items.into_iter().take(n).collect()))
                 }
                 "map" => {
-                    let func = args.into_iter().next().ok_or_else(|| BsError::new("R-101", "Stream.map"))?;
+                    let func = args
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| BsError::new("R-101", "Stream.map"))?;
                     let mut out = Vec::with_capacity(items.len());
                     for it in items {
                         out.push(self.call_value(func.clone(), vec![it], span)?);
@@ -1899,17 +2052,26 @@ impl Runtime {
                     Ok(Value::Stream(out))
                 }
                 "filter" => {
-                    let func = args.into_iter().next().ok_or_else(|| BsError::new("R-101", "Stream.filter"))?;
+                    let func = args
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| BsError::new("R-101", "Stream.filter"))?;
                     let mut out = Vec::new();
                     for it in items {
-                        if self.call_value(func.clone(), vec![it.clone()], span)?.is_truthy()? {
+                        if self
+                            .call_value(func.clone(), vec![it.clone()], span)?
+                            .is_truthy()?
+                        {
                             out.push(it);
                         }
                     }
                     Ok(Value::Stream(out))
                 }
                 "collect" => Ok(Value::List(Rc::new(RefCell::new(items)))),
-                _ => Err(BsError::new("R-105", format!("Stream has no method '{}'", method))),
+                _ => Err(BsError::new(
+                    "R-105",
+                    format!("Stream has no method '{}'", method),
+                )),
             },
             Value::Quantity { val, unit } => match method {
                 "to" => {
@@ -1945,18 +2107,19 @@ impl Runtime {
                     val: val.round(),
                     unit,
                 }),
-                _ => Err(BsError::new(
-                    "R-105",
-                    format!("quantity has no method '{}'", method),
-                )
-                .with_span(span)),
+                _ => Err(
+                    BsError::new("R-105", format!("quantity has no method '{}'", method))
+                        .with_span(span),
+                ),
             },
             Value::Int(i) => match method {
                 "abs" => Ok(Value::Int(i.abs())),
                 "to_float" | "to_f64" => Ok(Value::Float(i as f64)),
                 "to_str" => Ok(Value::Str(i.to_string())),
-                _ => Err(BsError::new("R-105", format!("i64 has no method '{}'", method))
-                    .with_span(span)),
+                _ => Err(
+                    BsError::new("R-105", format!("i64 has no method '{}'", method))
+                        .with_span(span),
+                ),
             },
             Value::Float(f) => match method {
                 "abs" => Ok(Value::Float(f.abs())),
@@ -1966,8 +2129,10 @@ impl Runtime {
                 "sqrt" => Ok(Value::Float(f.sqrt())),
                 "to_int" => Ok(Value::Int(f as i64)),
                 "to_str" => Ok(Value::Str(crate::value::format_float(f))),
-                _ => Err(BsError::new("R-105", format!("f64 has no method '{}'", method))
-                    .with_span(span)),
+                _ => Err(
+                    BsError::new("R-105", format!("f64 has no method '{}'", method))
+                        .with_span(span),
+                ),
             },
             Value::Str(s) => match method {
                 "len" => Ok(Value::Int(s.chars().count() as i64)),
@@ -2013,8 +2178,10 @@ impl Runtime {
                     Ok(n) => Ok(Value::Result(Ok(Box::new(Value::Float(n))))),
                     Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
                 },
-                _ => Err(BsError::new("R-105", format!("str has no method '{}'", method))
-                    .with_span(span)),
+                _ => Err(
+                    BsError::new("R-105", format!("str has no method '{}'", method))
+                        .with_span(span),
+                ),
             },
             Value::Bytes(b) => match method {
                 "len" => Ok(Value::Int(b.len() as i64)),
@@ -2022,8 +2189,10 @@ impl Runtime {
                     Ok(s) => Ok(Value::Result(Ok(Box::new(Value::Str(s))))),
                     Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
                 },
-                _ => Err(BsError::new("R-105", format!("bytes has no method '{}'", method))
-                    .with_span(span)),
+                _ => Err(
+                    BsError::new("R-105", format!("bytes has no method '{}'", method))
+                        .with_span(span),
+                ),
             },
             Value::List(l) => match method {
                 "len" => Ok(Value::Int(l.borrow().len() as i64)),
@@ -2148,8 +2317,10 @@ impl Runtime {
                     }
                     Ok(Value::Bool(true))
                 }
-                _ => Err(BsError::new("R-105", format!("List has no method '{}'", method))
-                    .with_span(span)),
+                _ => Err(
+                    BsError::new("R-105", format!("List has no method '{}'", method))
+                        .with_span(span),
+                ),
             },
             Value::Map(m) => match method {
                 "len" => Ok(Value::Int(m.borrow().len() as i64)),
@@ -2158,7 +2329,12 @@ impl Runtime {
                         BsError::new("R-101", "Map.get(key) expects 1 argument").with_span(span)
                     })?;
                     Ok(
-                        match m.borrow().iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()) {
+                        match m
+                            .borrow()
+                            .iter()
+                            .find(|(k, _)| k == key)
+                            .map(|(_, v)| v.clone())
+                        {
                             Some(v) => Value::Option(Some(Box::new(v))),
                             None => Value::Option(None),
                         },
@@ -2199,13 +2375,14 @@ impl Runtime {
                 }
                 "contains_key" => {
                     let key = args.first().ok_or_else(|| {
-                        BsError::new("R-101", "Map.contains_key(key) expects 1 arg")
-                            .with_span(span)
+                        BsError::new("R-101", "Map.contains_key(key) expects 1 arg").with_span(span)
                     })?;
                     Ok(Value::Bool(m.borrow().iter().any(|(k, _)| k == key)))
                 }
-                _ => Err(BsError::new("R-105", format!("Map has no method '{}'", method))
-                    .with_span(span)),
+                _ => Err(
+                    BsError::new("R-105", format!("Map has no method '{}'", method))
+                        .with_span(span),
+                ),
             },
             Value::Option(opt) => match method {
                 "is_some" => Ok(Value::Bool(opt.is_some())),
@@ -2238,8 +2415,10 @@ impl Runtime {
                     }
                     None => Ok(Value::Option(None)),
                 },
-                _ => Err(BsError::new("R-105", format!("Option has no method '{}'", method))
-                    .with_span(span)),
+                _ => Err(
+                    BsError::new("R-105", format!("Option has no method '{}'", method))
+                        .with_span(span),
+                ),
             },
             Value::Result(res) => match method {
                 "is_ok" => Ok(Value::Bool(res.is_ok())),
@@ -2250,8 +2429,11 @@ impl Runtime {
                 },
                 "unwrap" => match res {
                     Ok(v) => Ok(*v),
-                    Err(e) => Err(BsError::new("PANIC", format!("unwrap() on Err({})", e.display_repr()))
-                        .with_span(span)),
+                    Err(e) => Err(BsError::new(
+                        "PANIC",
+                        format!("unwrap() on Err({})", e.display_repr()),
+                    )
+                    .with_span(span)),
                 },
                 "unwrap_or" => match res {
                     Ok(v) => Ok(*v),
@@ -2267,8 +2449,10 @@ impl Runtime {
                     }
                     Err(e) => Ok(Value::Result(Err(e))),
                 },
-                _ => Err(BsError::new("R-105", format!("Result has no method '{}'", method))
-                    .with_span(span)),
+                _ => Err(
+                    BsError::new("R-105", format!("Result has no method '{}'", method))
+                        .with_span(span),
+                ),
             },
             other => Err(BsError::new(
                 "R-105",
@@ -2287,19 +2471,22 @@ impl Runtime {
         match pat {
             Pattern::Wildcard => Ok(true),
             Pattern::Ident(name) => {
-                env.borrow_mut().define(name.clone(), val.clone(), false, false);
+                env.borrow_mut()
+                    .define(name.clone(), val.clone(), false, false);
                 Ok(true)
             }
             Pattern::BindAt(name, sub) => {
                 if self.bind_pattern(sub, val, env)? {
-                    env.borrow_mut().define(name.clone(), val.clone(), false, false);
+                    env.borrow_mut()
+                        .define(name.clone(), val.clone(), false, false);
                     Ok(true)
                 } else {
                     Ok(false)
                 }
             }
             Pattern::TypeTest { name, .. } => {
-                env.borrow_mut().define(name.clone(), val.clone(), false, false);
+                env.borrow_mut()
+                    .define(name.clone(), val.clone(), false, false);
                 Ok(true)
             }
             Pattern::Literal(lit_expr) => {
@@ -2443,7 +2630,8 @@ impl Runtime {
                     let snap = Env::child(env.clone());
                     if self.bind_pattern(a, val, &snap)? {
                         for (k, b) in snap.borrow().vars.iter() {
-                            env.borrow_mut().define(k.clone(), b.value.clone(), false, false);
+                            env.borrow_mut()
+                                .define(k.clone(), b.value.clone(), false, false);
                         }
                         return Ok(true);
                     }
@@ -2473,7 +2661,10 @@ fn eval_index(recv: &Value, idx: &Value) -> BsResult<Value> {
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.clone())
             .ok_or_else(|| {
-                BsError::new("R-106", format!("key {} not found in map", key.display_repr()))
+                BsError::new(
+                    "R-106",
+                    format!("key {} not found in map", key.display_repr()),
+                )
             }),
         (Value::Store(st), key) => Ok(match st.borrow().rows.iter().find(|(k, _)| k == key) {
             Some((_, v)) => Value::Option(Some(Box::new(v.clone()))),
@@ -2529,8 +2720,12 @@ fn eval_binary(op: BinOp, left: Value, right: Value) -> BsResult<Value> {
                 // Elementwise vector addition when both are numeric/quantity lists of same len
                 if va.len() == vb.len()
                     && !va.is_empty()
-                    && va.iter().all(|x| matches!(x, Value::Quantity { .. } | Value::Float(_) | Value::Int(_)))
-                    && vb.iter().all(|x| matches!(x, Value::Quantity { .. } | Value::Float(_) | Value::Int(_)))
+                    && va.iter().all(|x| {
+                        matches!(x, Value::Quantity { .. } | Value::Float(_) | Value::Int(_))
+                    })
+                    && vb.iter().all(|x| {
+                        matches!(x, Value::Quantity { .. } | Value::Float(_) | Value::Int(_))
+                    })
                 {
                     let mut res = Vec::with_capacity(va.len());
                     for (x, y) in va.iter().zip(vb.iter()) {
@@ -2542,10 +2737,7 @@ fn eval_binary(op: BinOp, left: Value, right: Value) -> BsResult<Value> {
                 out.extend(vb.iter().cloned());
                 Ok(Value::List(Rc::new(RefCell::new(out))))
             }
-            (
-                Value::Quantity { val: v1, unit: u1 },
-                Value::Quantity { val: v2, unit: u2 },
-            ) => {
+            (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
                 if !u1.compatible_with(&u2) {
                     return Err(BsError::new(
                         "T-214",
@@ -2572,7 +2764,10 @@ fn eval_binary(op: BinOp, left: Value, right: Value) -> BsResult<Value> {
                 let va = a.borrow();
                 let vb = b.borrow();
                 if va.len() != vb.len() {
-                    return Err(BsError::new("T-214", "vector length mismatch in subtraction"));
+                    return Err(BsError::new(
+                        "T-214",
+                        "vector length mismatch in subtraction",
+                    ));
                 }
                 let mut res = Vec::with_capacity(va.len());
                 for (x, y) in va.iter().zip(vb.iter()) {
@@ -2580,10 +2775,7 @@ fn eval_binary(op: BinOp, left: Value, right: Value) -> BsResult<Value> {
                 }
                 Ok(Value::List(Rc::new(RefCell::new(res))))
             }
-            (
-                Value::Quantity { val: v1, unit: u1 },
-                Value::Quantity { val: v2, unit: u2 },
-            ) => {
+            (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
                 if !u1.compatible_with(&u2) {
                     return Err(BsError::new(
                         "T-214",
@@ -2620,14 +2812,10 @@ fn eval_binary(op: BinOp, left: Value, right: Value) -> BsResult<Value> {
                 unit,
             }),
             (Value::Quantity { val, unit }, Value::Float(k))
-            | (Value::Float(k), Value::Quantity { val, unit }) => Ok(Value::Quantity {
-                val: val * k,
-                unit,
-            }),
-            (
-                Value::Quantity { val: v1, unit: u1 },
-                Value::Quantity { val: v2, unit: u2 },
-            ) => {
+            | (Value::Float(k), Value::Quantity { val, unit }) => {
+                Ok(Value::Quantity { val: val * k, unit })
+            }
+            (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
                 let prod_unit = u1.mul(&u2)?;
                 let canon_val = (v1 * u1.scale) * (v2 * u2.scale);
                 if prod_unit.is_dimensionless() {
@@ -2692,10 +2880,7 @@ fn eval_binary(op: BinOp, left: Value, right: Value) -> BsResult<Value> {
                     unit: q_unit,
                 })
             }
-            (
-                Value::Quantity { val: v1, unit: u1 },
-                Value::Quantity { val: v2, unit: u2 },
-            ) => {
+            (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
                 if v2 == 0.0 {
                     return Err(BsError::new("R-107", "division by zero"));
                 }
@@ -2752,21 +2937,33 @@ fn eval_binary(op: BinOp, left: Value, right: Value) -> BsResult<Value> {
             (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a & b)),
             (a, b) => Err(BsError::new(
                 "T-214",
-                format!("band requires ints, found {} and {}", a.type_name(), b.type_name()),
+                format!(
+                    "band requires ints, found {} and {}",
+                    a.type_name(),
+                    b.type_name()
+                ),
             )),
         },
         BinOp::Bor => match (left, right) {
             (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a | b)),
             (a, b) => Err(BsError::new(
                 "T-214",
-                format!("bor requires ints, found {} and {}", a.type_name(), b.type_name()),
+                format!(
+                    "bor requires ints, found {} and {}",
+                    a.type_name(),
+                    b.type_name()
+                ),
             )),
         },
         BinOp::Bxor => match (left, right) {
             (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a ^ b)),
             (a, b) => Err(BsError::new(
                 "T-214",
-                format!("bxor requires ints, found {} and {}", a.type_name(), b.type_name()),
+                format!(
+                    "bxor requires ints, found {} and {}",
+                    a.type_name(),
+                    b.type_name()
+                ),
             )),
         },
         BinOp::And | BinOp::Or | BinOp::Coalesce => unreachable!(),
@@ -2787,10 +2984,7 @@ fn compare_vals(left: &Value, right: &Value) -> BsResult<std::cmp::Ordering> {
             .ok_or_else(|| BsError::new("R-108", "NaN comparison")),
         (Value::Str(a), Value::Str(b)) => Ok(a.cmp(b)),
         (Value::Char(a), Value::Char(b)) => Ok(a.cmp(b)),
-        (
-            Value::Quantity { val: v1, unit: u1 },
-            Value::Quantity { val: v2, unit: u2 },
-        ) => {
+        (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
             if !u1.compatible_with(u2) {
                 return Err(BsError::new(
                     "T-214",

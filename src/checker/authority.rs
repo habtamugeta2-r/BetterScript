@@ -43,11 +43,46 @@ impl FlowLabel {
     }
 }
 
+/// The closed capability vocabulary (§7.1). An application cannot invent a
+/// new ambient capability; the only extension point is a signed descriptor
+/// (`@capability`) distributed with the toolchain.
+pub const NOMINAL_CAPABILITIES: &[&str] = &[
+    "Clock", "Random", "Net", "Storage", "Clipboard", "Camera", "Microphone", "SpatialSensor",
+    "Haptics", "Gpu", "Npu", "Identity", "Audit", "Files", "Process", "Deploy",
+];
+
+/// Names the current implementation additionally exposes as namespaces.
+/// They are accepted in `uses` rows but are not part of the nominal set.
+pub const COMPAT_NAMESPACE_CAPS: &[&str] = &[
+    "Console", "Env", "Fs", "Security", "Json", "Path", "Collation", "fmt", "Test",
+];
+
+pub fn is_known_capability(name: &str) -> bool {
+    NOMINAL_CAPABILITIES.contains(&name) || COMPAT_NAMESPACE_CAPS.contains(&name)
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct AuditReport {
     pub authority_map: Vec<(String, Vec<String>)>,
     pub sinks_and_declassifications: Vec<(String, String, usize)>,
     pub boundary_validators: Vec<(String, String)>,
+}
+
+/// E-405: the capability vocabulary is closed. Unknown names in a `uses`
+/// row would otherwise silently grant ambient authority under a new name.
+fn check_uses_row(caps: &[String], span: Span, diags: &mut DiagnosticBag) {
+    for c in caps {
+        if !is_known_capability(c) {
+            diags.error(
+                "E-405",
+                format!(
+                    "unknown capability '{}' in uses row; the capability vocabulary is closed (§7.1)",
+                    c
+                ),
+                span,
+            );
+        }
+    }
 }
 
 pub fn check_authority_and_flow(prog: &Program, diags: &mut DiagnosticBag) -> AuditReport {
@@ -67,6 +102,7 @@ pub fn check_authority_and_flow(prog: &Program, diags: &mut DiagnosticBag) -> Au
         match &item.kind {
             ItemKind::Fn(f) => {
                 let caps = f.uses.clone().unwrap_or_default();
+                check_uses_row(&caps, f.span, diags);
                 if !caps.is_empty() {
                     audit.authority_map.push((f.name.clone(), caps.clone()));
                 }
@@ -117,7 +153,9 @@ pub fn check_authority_and_flow(prog: &Program, diags: &mut DiagnosticBag) -> Au
                 for (sec, entries) in &p.sections {
                     if sec == "client" {
                         for (k, v) in entries {
-                            if k == "offline" && matches!(&v.kind, ExprKind::Ident(s) if s == "full") {
+                            if k == "offline"
+                                && matches!(&v.kind, ExprKind::Ident(s) if s == "full")
+                            {
                                 is_offline_full = true;
                             }
                         }
@@ -126,7 +164,8 @@ pub fn check_authority_and_flow(prog: &Program, diags: &mut DiagnosticBag) -> Au
                         for (k, v) in entries {
                             if k == "identity" {
                                 if let ExprKind::Call { callee, .. } = &v.kind {
-                                    if matches!(&callee.kind, ExprKind::Ident(s) if s == "degrade") {
+                                    if matches!(&callee.kind, ExprKind::Ident(s) if s == "degrade")
+                                    {
                                         diags.error(
                                             "T-641",
                                             "on_stale.identity: degrade is forbidden; use 'refuse' or 'read_only'",
@@ -143,7 +182,10 @@ pub fn check_authority_and_flow(prog: &Program, diags: &mut DiagnosticBag) -> Au
                 if c.grant_source.is_none() {
                     diags.error(
                         "C-312",
-                        format!("@capability {} must declare an explicit grant_source", c.name),
+                        format!(
+                            "@capability {} must declare an explicit grant_source",
+                            c.name
+                        ),
                         c.span,
                     );
                 }
@@ -158,10 +200,19 @@ pub fn check_authority_and_flow(prog: &Program, diags: &mut DiagnosticBag) -> Au
                 }
             }
             ItemKind::Component(c) => {
+                check_uses_row(&c.uses, item.span, diags);
                 if !c.uses.is_empty() {
                     audit
                         .authority_map
                         .push((format!("component {}", c.name), c.uses.clone()));
+                }
+            }
+            ItemKind::Behavior(b) => check_uses_row(&b.uses, item.span, diags),
+            ItemKind::ServiceDecl(s) => {
+                for m in &s.methods {
+                    if let Some(caps) = &m.uses {
+                        check_uses_row(caps, m.span, diags);
+                    }
                 }
             }
             _ => {}
@@ -320,7 +371,10 @@ impl<'a> AuthFlowChecker<'a> {
                 let _ = self.check_expr(body, diags);
                 self.allowed_caps = prev_caps;
             }
-            ItemKind::Const { name, ty, value } | ItemKind::Let { name, ty, value, .. } => {
+            ItemKind::Const { name, ty, value }
+            | ItemKind::Let {
+                name, ty, value, ..
+            } => {
                 let expr_lbl = self.check_expr(value, diags);
                 let decl_lbl = self.label_from_type(ty.as_ref());
                 let combined = FlowLabel {
@@ -369,7 +423,13 @@ impl<'a> AuthFlowChecker<'a> {
 
     fn check_stmt(&mut self, stmt: &Stmt, diags: &mut DiagnosticBag) {
         match stmt {
-            Stmt::Let { name, ty, value, span, .. } => {
+            Stmt::Let {
+                name,
+                ty,
+                value,
+                span,
+                ..
+            } => {
                 let expr_lbl = self.check_expr(value, diags);
                 let decl_lbl = self.label_from_type(ty.as_ref());
                 if let Some(TypeExpr::Named(_, args)) = ty {
@@ -398,6 +458,41 @@ impl<'a> AuthFlowChecker<'a> {
                     },
                 );
             }
+            Stmt::State {
+                name,
+                ty,
+                value,
+                span,
+                ..
+            } => {
+                let expr_lbl = self.check_expr(value, diags);
+                let decl_lbl = self.label_from_type(ty.as_ref());
+                if let Some(TypeExpr::Named(_, args)) = ty {
+                    for a in args {
+                        if let TypeExpr::Named(an, _) = a {
+                            if (an == "Validated" && expr_lbl.integ < Integ::Validated)
+                                || (an == "Trusted" && expr_lbl.integ < Integ::Trusted)
+                            {
+                                diags.error(
+                                    "F-503",
+                                    format!(
+                                        "integrity loss: {:?} value cannot flow to state '{}' ({})",
+                                        expr_lbl.integ, name, an
+                                    ),
+                                    *span,
+                                );
+                            }
+                        }
+                    }
+                }
+                self.def(
+                    name,
+                    FlowLabel {
+                        conf: expr_lbl.conf.max(decl_lbl.conf),
+                        integ: expr_lbl.integ.min(decl_lbl.integ),
+                    },
+                );
+            }
             Stmt::Derived { body, .. } => {
                 let prev = self.allowed_caps.replace(HashSet::new());
                 let _ = self.check_expr(body, diags);
@@ -410,15 +505,22 @@ impl<'a> AuthFlowChecker<'a> {
                 ..
             } => {
                 let _ = self.check_expr(expr, diags);
-                if matches!(as_label.as_str(), "Public" | "Internal" | "Secret") {
-                    diags.error(
-                        "F-504",
+                // `attest` raises provenance only. A confidentiality label is
+                // the wrong direction, and an unknown label is meaningless.
+                if !matches!(as_label.as_str(), "Validated" | "Trusted") {
+                    let message = if matches!(as_label.as_str(), "Public" | "Internal" | "Secret")
+                    {
                         format!(
                             "wrong direction: 'attest' raises integrity, not confidentiality ('{}')",
                             as_label
-                        ),
-                        *span,
-                    );
+                        )
+                    } else {
+                        format!(
+                            "'attest' target '{}' is not an integrity label (use Validated or Trusted)",
+                            as_label
+                        )
+                    };
+                    diags.error("F-504", message, *span);
                 }
                 self.require_cap("Audit", *span, diags);
                 self.audit.sinks_and_declassifications.push((
@@ -443,7 +545,8 @@ impl<'a> AuthFlowChecker<'a> {
                             if let ExprKind::List(items) = &a.value.kind {
                                 for it in items {
                                     if let ExprKind::Str(ps) = &it.kind {
-                                        if matches!(ps.first(), Some(StrInterpPart::Literal(s)) if s == "*") {
+                                        if matches!(ps.first(), Some(StrInterpPart::Literal(s)) if s == "*")
+                                        {
                                             diags.error(
                                                 "E-402",
                                                 "handler widens authority with wildcard '*'",
@@ -557,7 +660,11 @@ impl<'a> AuthFlowChecker<'a> {
                 }
                 arg_lbl
             }
-            ExprKind::MethodCall { expr: recv, method, args } => {
+            ExprKind::MethodCall {
+                expr: recv,
+                method,
+                args,
+            } => {
                 let rlbl = self.check_expr(recv, diags);
                 let mut albl = FlowLabel::PUBLIC_TRUSTED;
                 for a in args {
@@ -566,16 +673,25 @@ impl<'a> AuthFlowChecker<'a> {
                 if let ExprKind::Ident(ns) = &recv.kind {
                     if matches!(
                         ns.as_str(),
-                        "Console" | "Fs" | "Files" | "Env" | "Process" | "Clock" | "Random" | "Net" | "Storage" | "Audit" | "Identity" | "Gpu" | "Npu" | "Deploy"
+                        "Console"
+                            | "Fs"
+                            | "Files"
+                            | "Env"
+                            | "Process"
+                            | "Clock"
+                            | "Random"
+                            | "Net"
+                            | "Storage"
+                            | "Audit"
+                            | "Identity"
+                            | "Gpu"
+                            | "Npu"
+                            | "Deploy"
                     ) {
                         self.require_cap(ns, expr.span, diags);
                     }
                     if ns == "Console" && (rlbl.conf == Conf::Secret || albl.conf == Conf::Secret) {
-                        diags.error(
-                            "F-501",
-                            "Secret<T> flows into Console sink",
-                            expr.span,
-                        );
+                        diags.error("F-501", "Secret<T> flows into Console sink", expr.span);
                     }
                 }
                 if method == "validate" {
@@ -586,8 +702,21 @@ impl<'a> AuthFlowChecker<'a> {
                 }
                 rlbl.join(albl)
             }
-            ExprKind::Declassify { tier, expr: inner, why } => {
+            ExprKind::Declassify {
+                tier,
+                expr: inner,
+                why,
+            } => {
                 let inner_lbl = self.check_expr(inner, diags);
+                // §4: a declassification is only auditable when the reason is
+                // supplied. The audit entry must record a real `why`.
+                if why.is_none() {
+                    diags.error(
+                        "C-511",
+                        "declassify requires an explicit why: \"...\" justification",
+                        expr.span,
+                    );
+                }
                 if tier.as_deref() == Some("edge") && !self.has_edge_disclosure {
                     diags.error(
                         "C-510",
@@ -641,6 +770,75 @@ impl<'a> AuthFlowChecker<'a> {
                 self.allowed_caps = prev;
                 res
             }
+            // Flow follows every value-carrying form, not just the handful
+            // handled above (§3.5). Dropping a label here is a silent leak.
+            ExprKind::Field { expr, .. } => self.check_expr(expr, diags),
+            ExprKind::Index { expr, index } => {
+                self.check_expr(expr, diags).join(self.check_expr(index, diags))
+            }
+            ExprKind::List(items) | ExprKind::Tuple(items) => {
+                let mut lbl = FlowLabel::PUBLIC_TRUSTED;
+                for e in items {
+                    lbl = lbl.join(self.check_expr(e, diags));
+                }
+                lbl
+            }
+            ExprKind::Map(entries) => {
+                let mut lbl = FlowLabel::PUBLIC_TRUSTED;
+                for (k, v) in entries {
+                    lbl = lbl.join(self.check_expr(k, diags));
+                    lbl = lbl.join(self.check_expr(v, diags));
+                }
+                lbl
+            }
+            ExprKind::StructLit { fields, .. } => {
+                let mut lbl = FlowLabel::PUBLIC_TRUSTED;
+                for (_, v) in fields {
+                    lbl = lbl.join(self.check_expr(v, diags));
+                }
+                lbl
+            }
+            ExprKind::Assign { target, value, .. } => {
+                let tl = self.check_expr(target, diags);
+                let vl = self.check_expr(value, diags);
+                if vl.conf == Conf::Secret && tl.conf == Conf::Public {
+                    diags.error(
+                        "F-501",
+                        "Secret<T> value flows into a public assignment target; use declassify()",
+                        expr.span,
+                    );
+                }
+                tl.join(vl)
+            }
+            ExprKind::Try(inner) | ExprKind::Start(inner) | ExprKind::Await(inner) => {
+                self.check_expr(inner, diags)
+            }
+            ExprKind::Range { start, end, .. } => {
+                self.check_expr(start, diags).join(self.check_expr(end, diags))
+            }
+            ExprKind::IfLet {
+                expr: scrut,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                let sl = self.check_expr(scrut, diags);
+                let tl = self.check_block(then_block, diags);
+                let el = else_branch
+                    .as_ref()
+                    .map(|e| self.check_expr(e, diags))
+                    .unwrap_or(FlowLabel::PUBLIC_TRUSTED);
+                sl.join(tl).join(el)
+            }
+            ExprKind::Match { expr: scrut, arms } => {
+                let mut lbl = self.check_expr(scrut, diags);
+                for arm in arms {
+                    lbl = lbl.join(self.check_expr(&arm.body, diags));
+                }
+                lbl
+            }
+            ExprKind::Closure { body, .. } => self.check_expr(body, diags),
+            ExprKind::Panic(e) => self.check_expr(e, diags),
             _ => FlowLabel::PUBLIC_TRUSTED,
         }
     }

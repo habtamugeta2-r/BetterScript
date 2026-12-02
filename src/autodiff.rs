@@ -44,15 +44,15 @@ impl Dual {
     }
 }
 
-pub fn compute_gradient(
-    params: &[String],
-    body: &Expr,
-    args: &[Value],
-) -> BsResult<Value> {
+pub fn compute_gradient(params: &[String], body: &Expr, args: &[Value]) -> BsResult<Value> {
     if params.len() != args.len() {
         return Err(BsError::new(
             "R-101",
-            format!("grad() expected {} arguments, got {}", params.len(), args.len()),
+            format!(
+                "grad() expected {} arguments, got {}",
+                params.len(),
+                args.len()
+            ),
         ));
     }
     let mut grad_vals = Vec::with_capacity(args.len());
@@ -71,7 +71,16 @@ pub fn compute_gradient(
                     ))
                 }
             };
-            env.insert(pname.clone(), (Dual { val: v, deriv: tangent }, unit));
+            env.insert(
+                pname.clone(),
+                (
+                    Dual {
+                        val: v,
+                        deriv: tangent,
+                    },
+                    unit,
+                ),
+            );
         }
         let (out, out_unit) = eval_dual(body, &env)?;
         let in_unit = env[&params[i]].1.clone();
@@ -130,7 +139,10 @@ fn eval_dual(
             .get(n)
             .cloned()
             .ok_or_else(|| BsError::new("E-103", format!("undefined '{}' in @diff", n))),
-        ExprKind::Unary { op: UnaryOp::Neg, expr } => {
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => {
             let (d, u) = eval_dual(expr, env)?;
             Ok((
                 Dual {
@@ -150,7 +162,11 @@ fn eval_dual(
                     let u = match (lu, ru) {
                         (Some(a), Some(b)) => {
                             let m = a.mul(&b)?;
-                            if m.is_dimensionless() { None } else { Some(m) }
+                            if m.is_dimensionless() {
+                                None
+                            } else {
+                                Some(m)
+                            }
                         }
                         (Some(a), None) | (None, Some(a)) => Some(a),
                         (None, None) => None,
@@ -161,7 +177,11 @@ fn eval_dual(
                     let u = match (lu, ru) {
                         (Some(a), Some(b)) => {
                             let d = a.div(&b)?;
-                            if d.is_dimensionless() { None } else { Some(d) }
+                            if d.is_dimensionless() {
+                                None
+                            } else {
+                                Some(d)
+                            }
                         }
                         (Some(a), None) => Some(a),
                         (None, Some(b)) => Some(Unit::dimensionless().div(&b)?),
@@ -179,7 +199,11 @@ fn eval_dual(
                 _ => Err(BsError::new("T-214", "unsupported operator in @diff")),
             }
         }
-        ExprKind::MethodCall { expr: recv, method, args } => {
+        ExprKind::MethodCall {
+            expr: recv,
+            method,
+            args,
+        } => {
             if matches!(&recv.kind, ExprKind::Ident(m) if m == "Math") && args.len() == 1 {
                 let (x, _) = eval_dual(&args[0].value, env)?;
                 let d = match method.as_str() {

@@ -31,7 +31,9 @@ pub fn check_ownership(prog: &Program, diags: &mut DiagnosticBag) {
                     copy_structs.insert(name.clone());
                 }
             }
-            ItemKind::Store { name, ty: Some(t), .. } => {
+            ItemKind::Store {
+                name, ty: Some(t), ..
+            } => {
                 if item.attrs.iter().any(|a| a.name == "sync") {
                     sync_stores.push((name.clone(), t.clone(), item.span));
                 }
@@ -56,6 +58,7 @@ pub fn check_ownership(prog: &Program, diags: &mut DiagnosticBag) {
         copy_structs,
         vars: Vec::new(),
         active_mut_tables: HashSet::new(),
+        active_borrows: HashMap::new(),
     };
 
     for item in &prog.items {
@@ -90,6 +93,13 @@ struct OwnChecker {
     copy_structs: HashSet<String>,
     vars: Vec<HashMap<String, (Discipline, OwnState, Span)>>,
     active_mut_tables: HashSet<String>,
+    active_borrows: HashMap<String, BorrowMode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BorrowMode {
+    Shared,
+    Exclusive,
 }
 
 impl OwnChecker {
@@ -153,6 +163,8 @@ impl OwnChecker {
     fn check_item(&mut self, item: &Item, diags: &mut DiagnosticBag) {
         match &item.kind {
             ItemKind::Fn(f) => {
+                self.active_mut_tables.clear();
+                self.active_borrows.clear();
                 self.push();
                 for p in &f.params {
                     let disc = self.discipline_of(p.ty.as_ref());
@@ -169,7 +181,10 @@ impl OwnChecker {
                 if expr_uses_search(body) {
                     diags.error(
                         "L-211",
-                        format!("unstable lens '{}': path resolves through a dynamic search", name),
+                        format!(
+                            "unstable lens '{}': path resolves through a dynamic search",
+                            name
+                        ),
                         item.span,
                     );
                 }
@@ -186,6 +201,7 @@ impl OwnChecker {
             }
             ItemKind::Impl { methods, .. } => {
                 for m in methods {
+                    self.active_mut_tables.clear();
                     self.push();
                     for p in &m.params {
                         let disc = self.discipline_of(p.ty.as_ref());
@@ -211,6 +227,8 @@ impl OwnChecker {
     }
 
     fn check_block(&mut self, block: &Block, diags: &mut DiagnosticBag) {
+        self.active_mut_tables.clear();
+        self.active_borrows.clear();
         self.push();
         for s in &block.stmts {
             self.check_stmt(s, diags);
@@ -223,6 +241,8 @@ impl OwnChecker {
     }
 
     fn check_stmt(&mut self, stmt: &Stmt, diags: &mut DiagnosticBag) {
+        self.active_mut_tables.clear();
+        self.active_borrows.clear();
         match stmt {
             Stmt::Let {
                 name,
@@ -290,38 +310,46 @@ impl OwnChecker {
                 }
             }
             ExprKind::Unary {
-                op: UnaryOp::Borrow | UnaryOp::BorrowMut,
+                op,
                 expr: inner,
-            } => {
-                // Borrowing does not consume
+            } if matches!(op, UnaryOp::Borrow | UnaryOp::BorrowMut) => {
+                // Borrowing does not consume, but exclusivity is enforced:
+                // a `&mut` and a `&` (or two `&mut`) of the same place cannot
+                // be simultaneously live (§15, O-320).
+                let mode = if *op == UnaryOp::BorrowMut {
+                    BorrowMode::Exclusive
+                } else {
+                    BorrowMode::Shared
+                };
+                let name = match &inner.kind {
+                    ExprKind::Ident(n) => Some(n.clone()),
+                    _ => None,
+                };
+                if let Some(n) = &name {
+                    match (self.active_borrows.get(n).copied(), mode) {
+                        (Some(_), BorrowMode::Exclusive) | (Some(BorrowMode::Exclusive), _) => {
+                            diags.error(
+                                "O-320",
+                                format!("cannot borrow '{}': an overlapping borrow is live", n),
+                                expr.span,
+                            );
+                        }
+                        (None, _) => {
+                            // Keep the borrow live until the enclosing
+                            // statement completes (cleared at statement and
+                            // block boundaries).
+                            self.active_borrows.insert(n.clone(), mode);
+                        }
+                        _ => {}
+                    }
+                }
                 self.check_expr(inner, false, diags);
             }
             ExprKind::Call { callee, args } => {
                 self.check_expr(callee, false, diags);
-                // Check for two simultaneous mutable borrows of the same table (O-320)
-                let mut tables_in_call = HashSet::new();
+                // Overlapping mutable paths are tracked in `active_mut_tables`;
+                // the MethodCall arm inserts/removes as each argument is visited.
                 for a in args {
-                    if let ExprKind::MethodCall {
-                        expr: recv,
-                        method,
-                        ..
-                    } = &a.value.kind
-                    {
-                        if method == "get_mut" {
-                            if let ExprKind::Ident(tname) = &recv.kind {
-                                if !tables_in_call.insert(tname.clone()) {
-                                    diags.error(
-                                        "O-320",
-                                        format!(
-                                            "two overlapping mutable paths into the same table '{}'",
-                                            tname
-                                        ),
-                                        a.value.span,
-                                    );
-                                }
-                            }
-                        }
-                    }
                     let is_borrow = matches!(
                         a.value.kind,
                         ExprKind::Unary {
@@ -332,25 +360,38 @@ impl OwnChecker {
                     self.check_expr(&a.value, !is_borrow, diags);
                 }
             }
-            ExprKind::MethodCall { expr: recv, method, args } => {
-                if method == "get_mut" {
-                    if let ExprKind::Ident(tname) = &recv.kind {
-                        if self.active_mut_tables.contains(tname) {
-                            diags.error(
-                                "O-320",
-                                format!(
-                                    "two overlapping mutable paths into the same table '{}'",
-                                    tname
-                                ),
-                                expr.span,
-                            );
-                        }
+            ExprKind::MethodCall {
+                expr: recv,
+                method,
+                args,
+            } => {
+                let mut_table = if method == "get_mut" {
+                    match &recv.kind {
+                        ExprKind::Ident(tname) => Some(tname.clone()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(tname) = &mut_table {
+                    if !self.active_mut_tables.insert(tname.clone()) {
+                        diags.error(
+                            "O-320",
+                            format!(
+                                "two overlapping mutable paths into the same table '{}'",
+                                tname
+                            ),
+                            expr.span,
+                        );
                     }
                 }
                 self.check_expr(recv, false, diags);
                 for a in args {
                     self.check_expr(&a.value, true, diags);
                 }
+                // The entry stays live until the enclosing statement ends so
+                // that two overlapping paths anywhere in that expression tree
+                // are detected (the set is cleared per statement/block).
             }
             ExprKind::If {
                 cond,
@@ -394,9 +435,7 @@ impl OwnChecker {
                     self.check_expr(&arm.body, consume, diags);
                 }
             }
-            ExprKind::Block(b)
-            | ExprKind::Transaction(b)
-            | ExprKind::Handle { body: b, .. } => {
+            ExprKind::Block(b) | ExprKind::Transaction(b) | ExprKind::Handle { body: b, .. } => {
                 self.check_block(b, diags);
             }
             ExprKind::Binary { left, right, .. } => {
@@ -428,7 +467,11 @@ fn expr_uses_search(expr: &Expr) -> bool {
         ExprKind::Call { callee, .. } => {
             matches!(&callee.kind, ExprKind::Ident(s) if s == "first_match" || s == "find")
         }
-        ExprKind::MethodCall { method, expr: recv, args } => {
+        ExprKind::MethodCall {
+            method,
+            expr: recv,
+            args,
+        } => {
             matches!(method.as_str(), "first_match" | "find")
                 || expr_uses_search(recv)
                 || args.iter().any(|a| expr_uses_search(&a.value))

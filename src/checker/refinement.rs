@@ -9,18 +9,36 @@ use std::collections::{HashMap, HashSet};
 /// - Non-fragment atom rejection (T-471)
 /// - Validator purity (E-404) and `cost:` budget verification (T-617, T-618)
 /// - `@verify(strict)` discharge check (T-509)
+/// Size used for `len(x)`/`size(x)` when a product does not declare a
+/// `limits:` section. It is deliberately conservative: a bound derived from
+/// an undeclared limit is not a proof.
+const DEFAULT_SIZE_LIMIT: f64 = 1024.0;
+
 pub fn check_refinements(prog: &Program, diags: &mut DiagnosticBag) {
     let mut strict_module = false;
     let mut has_limits = false;
+    let mut size_limits: HashMap<String, f64> = HashMap::new();
 
     for item in &prog.items {
-        if item.attrs.iter().any(|a| a.name == "verify" && attr_is_strict(a)) {
+        if item
+            .attrs
+            .iter()
+            .any(|a| a.name == "verify" && attr_is_strict(a))
+        {
             strict_module = true;
         }
         match &item.kind {
             ItemKind::ProductDecl(p) => {
-                if p.sections.iter().any(|(s, _)| s == "limits") {
+                for (section, entries) in &p.sections {
+                    if section != "limits" {
+                        continue;
+                    }
                     has_limits = true;
+                    for (name, value) in entries {
+                        if let Some(n) = literal_num(value) {
+                            size_limits.insert(name.clone(), n);
+                        }
+                    }
                 }
             }
             ItemKind::TypeAlias {
@@ -41,14 +59,45 @@ pub fn check_refinements(prog: &Program, diags: &mut DiagnosticBag) {
                 // E-404: validator must be pure
                 check_validator_purity(body, diags);
                 // T-618: cost expression size refs must be in scope
+                let vname = format!("{}.{}", type_name, fn_name);
                 if let Some(cost_e) = cost_bound {
-                    let param_names: HashSet<&str> = params.iter().map(|p| p.name.as_str()).collect();
-                    check_cost_expr(cost_e, &param_names, &format!("{}.{}", type_name, fn_name), diags);
+                    let param_names: HashSet<&str> =
+                        params.iter().map(|p| p.name.as_str()).collect();
+                    check_cost_expr(cost_e, &param_names, &vname, diags);
+
+                    // T-617: the declared cost bound must cover the static
+                    // step count of the validator body. Sizes come from the
+                    // product's `limits:` section when present.
+                    let bound = eval_cost_expr(cost_e, &size_limits, has_limits, params);
+                    let actual = static_cost_block(body) as f64;
+                    if let Some(bound) = bound {
+                        if actual > bound {
+                            diags.error(
+                                "T-617",
+                                format!(
+                                    "validator '{}' needs {} static steps but its declared cost bound is {}",
+                                    vname, actual as usize, bound as usize
+                                ),
+                                cost_e.span,
+                            );
+                        }
+                    }
+                } else {
+                    diags.warn(
+                        "T-617",
+                        format!(
+                            "validator '{}' has no declared cost bound (fuel is unbounded)",
+                            vname
+                        ),
+                        item.span,
+                    );
                 }
             }
             ItemKind::Fn(f) => {
                 let is_strict = strict_module
-                    || f.attrs.iter().any(|a| a.name == "verify" && attr_is_strict(a));
+                    || f.attrs
+                        .iter()
+                        .any(|a| a.name == "verify" && attr_is_strict(a));
                 if is_strict {
                     check_strict_fn(f, diags);
                 }
@@ -77,7 +126,6 @@ pub fn check_refinements(prog: &Program, diags: &mut DiagnosticBag) {
             _ => {}
         }
     }
-    let _ = has_limits;
 }
 
 fn attr_is_strict(a: &Attribute) -> bool {
@@ -126,7 +174,8 @@ fn check_refinement_predicate(
                     );
                     continue;
                 }
-                if let Some((v1, v2, c)) = extract_diff_constraint(op_from_expr(&atom), left, right) {
+                if let Some((v1, v2, c)) = extract_diff_constraint(op_from_expr(&atom), left, right)
+                {
                     nodes.insert(v1.clone());
                     nodes.insert(v2.clone());
                     // v1 - v2 <= c  ==> edge v2 -> v1 with weight c
@@ -166,17 +215,52 @@ fn check_refinement_predicate(
     // One more pass: negative cycle check
     for e in &edges {
         if dist[&e.from] + e.weight < dist[&e.to] - 1e-12 {
+            // Reconstruct a minimal inconsistent cycle from the predecessor
+            // links recorded by Bellman-Ford, rather than naming one edge.
+            let witness = cycle_witness(&e.to, &pred_node, node_list.len() + 1);
+            let cycle = if witness.is_empty() {
+                format!("{} -> {}", e.from, e.to)
+            } else {
+                format!(
+                    "{} -> {}",
+                    witness.join(" -> "),
+                    witness.first().unwrap_or(&e.to)
+                )
+            };
             diags.error(
                 "T-472",
                 format!(
-                    "relational refinement on '{}' is unsatisfiable (negative cycle involving '{}' -> '{}')",
-                    type_name, e.from, e.to
+                    "relational refinement on '{}' is unsatisfiable (negative cycle: {})",
+                    type_name, cycle
                 ),
                 span,
             );
             break;
         }
     }
+}
+
+/// Walk predecessor links back to the first repeated node to recover the
+/// inconsistent cycle promised by the checker's documentation.
+fn cycle_witness<'a>(
+    mut node: &'a str,
+    pred: &'a HashMap<String, String>,
+    limit: usize,
+) -> Vec<String> {
+    let mut path: Vec<String> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for i in 0..limit {
+        if let Some(&start) = seen.get(node) {
+            return path[start..].to_vec();
+        }
+        seen.insert(node.to_string(), i);
+        path.push(node.to_string());
+        match pred.get(node) {
+            Some(p) => node = p.as_str(),
+            None => break,
+        }
+    }
+    Vec::new()
 }
 
 fn op_from_expr(e: &Expr) -> BinOp {
@@ -294,8 +378,30 @@ fn extract_diff_constraint(op: BinOp, left: &Expr, right: &Expr) -> Option<(Stri
 
 fn check_validator_purity(block: &Block, diags: &mut DiagnosticBag) {
     for s in &block.stmts {
-        if let Stmt::Expr(e) = s {
-            check_expr_pure_for_validator(e, diags);
+        match s {
+            Stmt::Let { value, .. }
+            | Stmt::State { value, .. }
+            | Stmt::Derived { body: value, .. } => {
+                check_expr_pure_for_validator(value, diags);
+            }
+            Stmt::Expr(e) => check_expr_pure_for_validator(e, diags),
+            Stmt::Return(Some(e), _) => check_expr_pure_for_validator(e, diags),
+            Stmt::For { iter, body, .. } => {
+                check_expr_pure_for_validator(iter, diags);
+                check_validator_purity(body, diags);
+            }
+            Stmt::While { cond, body, .. } => {
+                check_expr_pure_for_validator(cond, diags);
+                check_validator_purity(body, diags);
+            }
+            Stmt::Loop { body, .. } => check_validator_purity(body, diags),
+            Stmt::Transaction { body, .. } => check_validator_purity(body, diags),
+            Stmt::Handle { handler, body, .. } => {
+                check_expr_pure_for_validator(handler, diags);
+                check_validator_purity(body, diags);
+            }
+            Stmt::ExpectValidationError { body, .. } => check_validator_purity(body, diags),
+            _ => {}
         }
     }
     if let Some(tail) = &block.tail {
@@ -309,7 +415,15 @@ fn check_expr_pure_for_validator(expr: &Expr, diags: &mut DiagnosticBag) {
             if let ExprKind::Ident(cap) = &recv.kind {
                 if matches!(
                     cap.as_str(),
-                    "Console" | "Fs" | "Files" | "Net" | "Clock" | "Random" | "Storage" | "Process" | "Audit"
+                    "Console"
+                        | "Fs"
+                        | "Files"
+                        | "Net"
+                        | "Clock"
+                        | "Random"
+                        | "Storage"
+                        | "Process"
+                        | "Audit"
                 ) {
                     diags.error(
                         "E-404",
@@ -338,7 +452,216 @@ fn check_expr_pure_for_validator(expr: &Expr, diags: &mut DiagnosticBag) {
             check_expr_pure_for_validator(left, diags);
             check_expr_pure_for_validator(right, diags);
         }
+        ExprKind::Unary { expr, .. } => check_expr_pure_for_validator(expr, diags),
+        ExprKind::Assign { target, value, .. } => {
+            diags.error(
+                "E-404",
+                "validator cannot assign mutable state; boundary checks must be pure",
+                expr.span,
+            );
+            check_expr_pure_for_validator(target, diags);
+            check_expr_pure_for_validator(value, diags);
+        }
+        ExprKind::Field { expr, .. } => check_expr_pure_for_validator(expr, diags),
+        ExprKind::Index { expr, index } => {
+            check_expr_pure_for_validator(expr, diags);
+            check_expr_pure_for_validator(index, diags);
+        }
+        ExprKind::Try(expr) => check_expr_pure_for_validator(expr, diags),
+        ExprKind::Range { start, end, .. } => {
+            check_expr_pure_for_validator(start, diags);
+            check_expr_pure_for_validator(end, diags);
+        }
+        ExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            check_expr_pure_for_validator(cond, diags);
+            check_expr_pure_for_validator(then_branch, diags);
+            if let Some(else_branch) = else_branch {
+                check_expr_pure_for_validator(else_branch, diags);
+            }
+        }
+        ExprKind::IfLet { expr, .. } => check_expr_pure_for_validator(expr, diags),
+        ExprKind::Match { expr, arms } => {
+            check_expr_pure_for_validator(expr, diags);
+            for arm in arms {
+                check_expr_pure_for_validator(&arm.body, diags);
+            }
+        }
+        ExprKind::Closure { body, .. } => check_expr_pure_for_validator(body, diags),
+        ExprKind::Block(block) | ExprKind::Transaction(block) => {
+            check_validator_purity(block, diags);
+        }
+        ExprKind::Handle { handler, body, .. } => {
+            check_expr_pure_for_validator(handler, diags);
+            check_validator_purity(body, diags);
+        }
+        ExprKind::Start(expr)
+        | ExprKind::Await(expr)
+        | ExprKind::Declassify { expr, .. }
+        | ExprKind::Panic(expr) => {
+            check_expr_pure_for_validator(expr, diags);
+        }
+        ExprKind::Str(parts) => {
+            for part in parts {
+                if let crate::ast::StrInterpPart::Expr(e) = part {
+                    check_expr_pure_for_validator(e, diags);
+                }
+            }
+        }
+        ExprKind::List(items) => {
+            for item in items {
+                check_expr_pure_for_validator(item, diags);
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (key, value) in entries {
+                check_expr_pure_for_validator(key, diags);
+                check_expr_pure_for_validator(value, diags);
+            }
+        }
+        ExprKind::Tuple(items) => {
+            for item in items {
+                check_expr_pure_for_validator(item, diags);
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, value) in fields {
+                check_expr_pure_for_validator(value, diags);
+            }
+        }
         _ => {}
+    }
+}
+
+/// A conservative static upper bound on the number of "steps" a validator
+/// body can take. It deliberately counts only real work (calls, assignments,
+/// branches) so that a tight `cost:` declaration is not rejected for syntax.
+fn static_cost_block(block: &Block) -> usize {
+    let stmts: usize = block.stmts.iter().map(|s| static_cost_stmt(s)).sum();
+    stmts + block.tail.as_ref().map(|e| static_cost_expr(e)).unwrap_or(0)
+}
+
+fn static_cost_stmt(stmt: &Stmt) -> usize {
+    match stmt {
+        Stmt::Let { value, .. }
+        | Stmt::State { value, .. }
+        | Stmt::Derived { body: value, .. } => 1 + static_cost_expr(value),
+        Stmt::Return(Some(e), _) | Stmt::Expr(e) => 1 + static_cost_expr(e),
+        Stmt::For { iter, body, .. } | Stmt::While { cond: iter, body, .. } => {
+            1 + static_cost_expr(iter) + static_cost_block(body)
+        }
+        Stmt::Loop { body, .. }
+        | Stmt::Transaction { body, .. }
+        | Stmt::Handle { body, .. }
+        | Stmt::Effect { body, .. }
+        | Stmt::OnHandler { body, .. }
+        | Stmt::ExpectValidationError { body, .. } => 1 + static_cost_block(body),
+        _ => 1,
+    }
+}
+
+fn static_cost_expr(expr: &Expr) -> usize {
+    match &expr.kind {
+        ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
+            1 + args.iter().map(|a| static_cost_expr(&a.value)).sum::<usize>()
+        }
+        ExprKind::Assign { target, value, .. } => {
+            1 + static_cost_expr(target) + static_cost_expr(value)
+        }
+        ExprKind::Binary { left, right, .. } => static_cost_expr(left) + static_cost_expr(right),
+        ExprKind::Unary { expr, .. } | ExprKind::Try(expr) => static_cost_expr(expr),
+        ExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            1 + static_cost_expr(cond)
+                + static_cost_expr(then_branch)
+                + else_branch.as_ref().map(|e| static_cost_expr(e)).unwrap_or(0)
+        }
+        ExprKind::Match { expr, arms } => {
+            1 + static_cost_expr(expr)
+                + arms.iter().map(|a| static_cost_expr(&a.body)).sum::<usize>()
+        }
+        ExprKind::Block(b) | ExprKind::Transaction(b) => static_cost_block(b),
+        ExprKind::List(items) | ExprKind::Tuple(items) => {
+            items.iter().map(static_cost_expr).sum()
+        }
+        ExprKind::Map(entries) => entries
+            .iter()
+            .map(|(k, v)| static_cost_expr(k) + static_cost_expr(v))
+            .sum(),
+        ExprKind::StructLit { fields, .. } => {
+            fields.iter().map(|(_, v)| static_cost_expr(v)).sum()
+        }
+        ExprKind::Str(parts) => parts
+            .iter()
+            .map(|p| match p {
+                crate::ast::StrInterpPart::Expr(e) => static_cost_expr(e),
+                _ => 0,
+            })
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// Evaluate a declared `cost:` expression to a concrete fuel bound. Size
+/// functions (`len`, `size`, `log2`) resolve through the product's `limits:`
+/// section; when the product declares none, the conservative default is used.
+fn eval_cost_expr(
+    expr: &Expr,
+    limits: &HashMap<String, f64>,
+    has_limits: bool,
+    params: &[Param],
+) -> Option<f64> {
+    match &expr.kind {
+        ExprKind::Int(_, _) | ExprKind::Float(_, _) => literal_num(expr),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => eval_cost_expr(expr, limits, has_limits, params).map(|v| -v),
+        ExprKind::Binary { op, left, right } => {
+            let a = eval_cost_expr(left, limits, has_limits, params)?;
+            let b = eval_cost_expr(right, limits, has_limits, params)?;
+            match op {
+                BinOp::Add => Some(a + b),
+                BinOp::Sub => Some(a - b),
+                BinOp::Mul => Some(a * b),
+                BinOp::Div if b.abs() > 1e-12 => Some(a / b),
+                _ => None,
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            let f = match &callee.kind {
+                ExprKind::Ident(f) if matches!(f.as_str(), "len" | "size" | "log2") => f.as_str(),
+                _ => return None,
+            };
+            let arg = args.first()?;
+            let name = match &arg.value.kind {
+                ExprKind::Ident(n) => n.as_str(),
+                _ => return None,
+            };
+            let base = params
+                .iter()
+                .find(|p| p.name == name)
+                .and_then(|p| p.ty.as_ref())
+                .and_then(|t| match t {
+                    TypeExpr::Named(n, _) => limits.get(n).copied(),
+                    _ => None,
+                })
+                .or_else(|| limits.get("default").copied())
+                .or_else(|| limits.get(name).copied())
+                .unwrap_or(if has_limits { DEFAULT_SIZE_LIMIT } else { 64.0 });
+            if f == "log2" {
+                Some(base.log2())
+            } else {
+                Some(base)
+            }
+        }
+        _ => None,
     }
 }
 
@@ -379,7 +702,11 @@ fn check_strict_fn(f: &FnDecl, diags: &mut DiagnosticBag) {
 
 fn check_expr_strict(expr: &Expr, diags: &mut DiagnosticBag) {
     match &expr.kind {
-        ExprKind::MethodCall { method, args, expr: recv } => {
+        ExprKind::MethodCall {
+            method,
+            args,
+            expr: recv,
+        } => {
             if matches!(method.as_str(), "validate" | "try_from" | "decode") {
                 diags.error(
                     "T-509",

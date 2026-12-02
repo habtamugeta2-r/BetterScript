@@ -93,7 +93,11 @@ impl DatalogEngine {
         Ok(next)
     }
 
-    fn project_head(&self, head_args: &[Expr], bindings: &[HashMap<String, Value>]) -> Vec<Vec<Value>> {
+    fn project_head(
+        &self,
+        head_args: &[Expr],
+        bindings: &[HashMap<String, Value>],
+    ) -> Vec<Vec<Value>> {
         let mut out = Vec::new();
         for env in bindings {
             let mut row = Vec::with_capacity(head_args.len());
@@ -123,7 +127,11 @@ impl DatalogEngine {
         out
     }
 
-    pub fn query_predicate(&mut self, rel_name: &str, bound_first: Option<&Value>) -> BsResult<Vec<Value>> {
+    pub fn query_predicate(
+        &mut self,
+        rel_name: &str,
+        bound_first: Option<&Value>,
+    ) -> BsResult<Vec<Value>> {
         self.materialize()?;
         let rows = self.facts.get(rel_name).cloned().unwrap_or_default();
         let mut seen = HashSet::new();

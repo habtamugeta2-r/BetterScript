@@ -5,22 +5,35 @@ use crate::value::Value;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
+const VERSION: &str = "1.0.0";
+
+const BANNER: &str = "\
+\x1b[1;34m╔══════════════════════════════════════════════════════╗\x1b[0m
+\x1b[1;34m║  \x1b[1;36mBetterScript\x1b[1;34m v{ver} — REPL                        ║\x1b[0m
+\x1b[1;34m╚══════════════════════════════════════════════════════╝\x1b[0m
+Type an expression or statement and press Enter.
+Block mode: lines ending with \x1b[33m:\x1b[0m — finish with an empty line.
+Type \x1b[33m:help\x1b[0m for REPL commands or \x1b[33m:quit\x1b[0m to exit.
+";
+
 pub fn run_repl() {
-    println!("BetterScript — interactive compiler & runtime REPL");
-    println!("Type ':help' for commands, ':quit' to exit.\n");
+    // Print banner with version substituted
+    println!("{}", BANNER.replace("{ver}", VERSION));
 
     let mut rt = Runtime::new(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let stdin = io::stdin();
     let mut lines = stdin.lock().lines();
     let mut buffer = String::new();
     let mut in_block = false;
+    let mut history: Vec<String> = Vec::new();
 
     loop {
-        if in_block {
-            print!("... ");
+        let prompt = if in_block {
+            "\x1b[1;33m... \x1b[0m"
         } else {
-            print!("bs> ");
-        }
+            "\x1b[1;32mbs>\x1b[0m "
+        };
+        print!("{}", prompt);
         let _ = io::stdout().flush();
 
         let Some(Ok(line)) = lines.next() else {
@@ -29,105 +42,63 @@ pub fn run_repl() {
         };
 
         let trimmed = line.trim();
+
+        // ── REPL commands ──────────────────────────────────────────────────
         if !in_block && trimmed.starts_with(':') {
             match trimmed {
-                ":q" | ":quit" | ":exit" => break,
-                ":help" | ":h" => {
-                    println!("Commands:");
-                    println!("  :help          Show this help");
-                    println!("  :env           List defined bindings");
-                    println!("  :state         List reactive state & derived values");
-                    println!("  :audit         Show runtime Audit log records");
-                    println!("  :check <expr>  Run static checker on snippet");
-                    println!("  :type <expr>   Show runtime type of expression");
-                    println!("  :reset         Reset REPL environment");
-                    println!("  :quit          Exit the REPL");
-                    continue;
+                ":q" | ":quit" | ":exit" => {
+                    println!("\x1b[1;34mGoodbye.\x1b[0m");
+                    break;
                 }
-                ":reset" => {
+                ":help" | ":h" => print_repl_help(),
+                ":reset" | ":r" => {
                     rt = Runtime::new(
                         std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
                     );
-                    println!("environment reset");
-                    continue;
+                    history.clear();
+                    println!("\x1b[1;33m↺\x1b[0m  environment reset.");
                 }
-                ":env" => {
-                    let env = rt.global.borrow();
-                    let mut names: Vec<_> = env.vars.keys().cloned().collect();
-                    names.sort();
-                    for name in names {
-                        let b = &env.vars[&name];
-                        if !matches!(b.value, Value::NativeFn { .. } | Value::Module(_)) {
-                            println!(
-                                "  {} = {} : {}",
-                                name,
-                                b.value.display_repr(),
-                                b.value.type_name()
-                            );
-                        }
+                ":env" => print_env(&rt),
+                ":state" => print_state(&rt),
+                ":audit" => print_audit(&rt),
+                ":history" => {
+                    for (i, h) in history.iter().enumerate() {
+                        println!("  {:>3}: {}", i + 1, h.trim());
                     }
-                    continue;
-                }
-                ":state" => {
-                    let env = rt.global.borrow();
-                    for (k, b) in &env.vars {
-                        if b.is_state {
-                            println!("  state {} = {}", k, b.value.display_repr());
-                        }
-                    }
-                    for (k, d) in &rt.deriveds {
-                        let v = d
-                            .cached
-                            .as_ref()
-                            .map(|x| x.display_repr())
-                            .unwrap_or_else(|| "<dirty>".into());
-                        println!("  derived {} = {}", k, v);
-                    }
-                    continue;
-                }
-                ":audit" => {
-                    for rec in &rt.audit_log {
-                        println!("  [{}] {}", rec.kind, rec.detail);
-                    }
-                    continue;
                 }
                 cmd if cmd.starts_with(":check ") => {
                     let src = cmd.trim_start_matches(":check ").trim();
-                    match Parser::parse_source(src) {
-                        Ok(prog) => {
-                            let res = check_program(&prog);
-                            if res.diagnostics.items.is_empty() {
-                                println!("ok: 0 diagnostics");
-                            } else {
-                                for d in &res.diagnostics.items {
-                                    println!("{}", d.render(Some(src)));
-                                }
-                            }
-                        }
-                        Err(e) => eprintln!("{}", e.render(Some(src))),
-                    }
-                    continue;
+                    run_check(src);
                 }
                 cmd if cmd.starts_with(":type ") => {
                     let expr_src = cmd.trim_start_matches(":type ").trim();
-                    match Parser::parse_source(expr_src).and_then(|p| rt.eval_program(&p, false)) {
-                        Ok(v) => println!("{}", v.type_name()),
-                        Err(e) => eprintln!("{}", e.render(Some(expr_src))),
-                    }
-                    continue;
+                    run_type_query(&mut rt, expr_src);
+                }
+                cmd if cmd.starts_with(":load ") => {
+                    let path = cmd.trim_start_matches(":load ").trim();
+                    load_file(&mut rt, path);
                 }
                 other => {
-                    eprintln!("unknown REPL command '{}' (try :help)", other);
-                    continue;
+                    eprintln!(
+                        "\x1b[1;31mUnknown REPL command\x1b[0m '{}' — try \x1b[33m:help\x1b[0m",
+                        other
+                    );
                 }
             }
+            continue;
         }
 
+        // ── Block accumulation ─────────────────────────────────────────────
         if in_block {
             if trimmed.is_empty() {
+                // Empty line ends the block
                 in_block = false;
-                eval_repl_buf(&mut rt, &buffer);
+                let src = buffer.clone();
                 buffer.clear();
+                if !src.trim().is_empty() {
+                    history.push(src.trim().to_string());
+                    eval_repl_buf(&mut rt, &src);
+                }
                 continue;
             }
             buffer.push_str(&line);
@@ -142,13 +113,151 @@ pub fn run_repl() {
         buffer.push_str(&line);
         buffer.push('\n');
 
+        // Check if we should enter block mode
         if trimmed.ends_with(':') || has_unclosed_delims(&buffer) {
             in_block = true;
             continue;
         }
 
-        eval_repl_buf(&mut rt, &buffer);
+        // Single-line evaluate
+        let src = buffer.clone();
         buffer.clear();
+        if !src.trim().is_empty() {
+            history.push(src.trim().to_string());
+        }
+        eval_repl_buf(&mut rt, &src);
+    }
+}
+
+fn print_repl_help() {
+    println!(
+        "\
+\x1b[1mREPL Commands\x1b[0m
+  \x1b[33m:help\x1b[0m               Show this help
+  \x1b[33m:env\x1b[0m                List all defined user bindings
+  \x1b[33m:state\x1b[0m              Show reactive state and derived values
+  \x1b[33m:audit\x1b[0m              Print the runtime audit log
+  \x1b[33m:history\x1b[0m            Show input history for this session
+  \x1b[33m:check <expr>\x1b[0m       Run the static checker on a snippet
+  \x1b[33m:type <expr>\x1b[0m        Show the runtime type of an expression
+  \x1b[33m:load <file.bs>\x1b[0m     Load and execute a .bs file into this session
+  \x1b[33m:reset\x1b[0m              Reset the environment (clears all bindings)
+  \x1b[33m:quit\x1b[0m               Exit the REPL
+
+\x1b[1mBlock mode\x1b[0m
+  Lines ending with \x1b[33m:\x1b[0m (or with unclosed parentheses/brackets) enter block
+  mode. The continuation prompt changes to \x1b[33m...\x1b[0m. Submit the block with an
+  empty line.
+
+\x1b[1mExamples\x1b[0m
+  bs> 1 + 2
+  3
+  bs> let xs = (1..=5).map(|x| x * x)
+  bs> println(xs)
+  [1, 4, 9, 16, 25]
+  bs> :type xs
+  List
+"
+    );
+}
+
+fn print_env(rt: &Runtime) {
+    let env = rt.global.borrow();
+    let mut entries: Vec<(&String, &crate::value::Binding)> = env
+        .vars
+        .iter()
+        .filter(|(_, b)| !matches!(b.value, Value::NativeFn { .. } | Value::Module(_)))
+        .collect();
+    entries.sort_by_key(|(k, _)| *k);
+    if entries.is_empty() {
+        println!("  (no user bindings)");
+    } else {
+        for (name, b) in entries {
+            let mut_marker = if b.mutable { "mut " } else { "" };
+            let state_marker = if b.is_state { "state " } else { "" };
+            println!(
+                "  \x1b[1;36m{}{}{}\x1b[0m : {} = {}",
+                state_marker,
+                mut_marker,
+                name,
+                b.value.type_name(),
+                truncate(&b.value.display_repr(), 60)
+            );
+        }
+    }
+}
+
+fn print_state(rt: &Runtime) {
+    let env = rt.global.borrow();
+    let mut any = false;
+    for (k, b) in &env.vars {
+        if b.is_state {
+            println!(
+                "  \x1b[1;35mstate\x1b[0m \x1b[1m{}\x1b[0m = {}",
+                k,
+                b.value.display_repr()
+            );
+            any = true;
+        }
+    }
+    for (k, d) in &rt.deriveds {
+        let v = d
+            .cached
+            .as_ref()
+            .map(|x| x.display_repr())
+            .unwrap_or_else(|| "\x1b[2m<dirty>\x1b[0m".into());
+        println!("  \x1b[1;34mderived\x1b[0m \x1b[1m{}\x1b[0m = {}", k, v);
+        any = true;
+    }
+    if !any {
+        println!("  (no reactive state)");
+    }
+}
+
+fn print_audit(rt: &Runtime) {
+    if rt.audit_log.is_empty() {
+        println!("  (empty audit log)");
+    } else {
+        for rec in &rt.audit_log {
+            println!("  \x1b[2m[{}]\x1b[0m {}", rec.kind, rec.detail);
+        }
+    }
+}
+
+fn run_check(src: &str) {
+    match Parser::parse_source(src) {
+        Ok(prog) => {
+            let res = check_program(&prog);
+            if res.diagnostics.items.is_empty() {
+                println!("  \x1b[1;32m✓\x1b[0m  0 diagnostics");
+            } else {
+                for d in &res.diagnostics.items {
+                    eprint!("{}", d.render(Some(src)));
+                }
+                println!("  {}", res.diagnostics.summary());
+            }
+        }
+        Err(e) => eprint!("{}", e.render(Some(src))),
+    }
+}
+
+fn run_type_query(rt: &mut Runtime, expr_src: &str) {
+    match Parser::parse_source(expr_src).and_then(|p| rt.eval_program(&p, false)) {
+        Ok(v) => println!("  \x1b[1;36m{}\x1b[0m", v.type_name()),
+        Err(e) => eprint!("{}", e.render(Some(expr_src))),
+    }
+}
+
+fn load_file(rt: &mut Runtime, path: &str) {
+    match std::fs::read_to_string(path) {
+        Err(e) => eprintln!("\x1b[1;31merror:\x1b[0m cannot read '{}': {}", path, e),
+        Ok(src) => match Parser::parse_source(&src) {
+            Err(e) => eprint!("{}", e.render(Some(&src))),
+            Ok(prog) => match rt.eval_program(&prog, false) {
+                Ok(_) => println!("  \x1b[1;32m✓\x1b[0m  loaded '{}'", path),
+                Err(e) => eprint!("{}", e.render(Some(&src))),
+            },
+        },
     }
 }
 
@@ -156,16 +265,17 @@ fn eval_repl_buf(rt: &mut Runtime, src: &str) {
     match Parser::parse_source(src) {
         Ok(prog) => match rt.eval_program(&prog, false) {
             Ok(Value::UnitLit) => {}
-            Ok(v) => println!("{}", v.display_repr()),
-            Err(e) => eprintln!("{}", e.render(Some(src))),
+            Ok(v) => println!("\x1b[1;32m=\x1b[0m {}", v.display_repr()),
+            Err(e) => eprint!("{}", e.render(Some(src))),
         },
-        Err(e) => eprintln!("{}", e.render(Some(src))),
+        Err(e) => eprint!("{}", e.render(Some(src))),
     }
 }
 
 fn has_unclosed_delims(s: &str) -> bool {
     let mut parens = 0i32;
     let mut brackets = 0i32;
+    let mut braces = 0i32;
     let mut in_str = false;
     let mut esc = false;
     for ch in s.chars() {
@@ -185,8 +295,21 @@ fn has_unclosed_delims(s: &str) -> bool {
             ')' => parens -= 1,
             '[' => brackets += 1,
             ']' => brackets -= 1,
+            '{' => braces += 1,
+            '}' => braces -= 1,
             _ => {}
         }
     }
-    parens > 0 || brackets > 0
+    parens > 0 || brackets > 0 || braces > 0
+}
+
+/// Truncate a string to `max_len` chars, appending "…" if clipped.
+fn truncate(s: &str, max_len: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_len {
+        s.to_string()
+    } else {
+        let clipped: String = chars[..max_len.saturating_sub(1)].iter().collect();
+        format!("{}…", clipped)
+    }
 }

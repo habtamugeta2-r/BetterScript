@@ -6,7 +6,8 @@ use std::fmt;
 /// 10 base dimensions per Appendix E.1:
 /// [m (L), kg (M), s (T), A (I), K (Θ), mol (N), cd (J), byte (B), rad (A), cur (C)]
 pub const DIM_COUNT: usize = 10;
-pub const DIM_NAMES: [&str; DIM_COUNT] = ["m", "kg", "s", "A", "K", "mol", "cd", "byte", "rad", "usd"];
+pub const DIM_NAMES: [&str; DIM_COUNT] =
+    ["m", "kg", "s", "A", "K", "mol", "cd", "byte", "rad", "usd"];
 
 /// Screen/layout context units use dedicated pseudo-dimensions at indices 10..13
 /// We store a 12-element dimension vector:
@@ -103,7 +104,10 @@ impl Unit {
         for i in 0..FULL_DIM_COUNT {
             dims[i] = self.dims[i] + other.dims[i];
         }
-        let currency_tag = self.currency_tag.clone().or_else(|| other.currency_tag.clone());
+        let currency_tag = self
+            .currency_tag
+            .clone()
+            .or_else(|| other.currency_tag.clone());
         Ok(Unit {
             label: Self::canonical_label(&dims, currency_tag.as_deref()),
             dims,
@@ -129,7 +133,9 @@ impl Unit {
         let currency_tag = if dims[9] == 0 {
             None
         } else {
-            self.currency_tag.clone().or_else(|| other.currency_tag.clone())
+            self.currency_tag
+                .clone()
+                .or_else(|| other.currency_tag.clone())
         };
         Ok(Unit {
             label: Self::canonical_label(&dims, currency_tag.as_deref()),
@@ -186,7 +192,10 @@ impl UnitRegistry {
         if builtin_atom_spec(&name).is_some() || self.custom.contains_key(&name) {
             return Err(BsError::new(
                 "T-214",
-                format!("unit name '{}' collides with an existing unit definition", name),
+                format!(
+                    "unit name '{}' collides with an existing unit definition",
+                    name
+                ),
             ));
         }
         self.custom.insert(name, unit);
@@ -219,7 +228,11 @@ fn builtin_atom_spec(atom: &str) -> Option<([i8; FULL_DIM_COUNT], f64, Option<&'
         "mg" => ([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1e-6, None),
         "t" => ([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1000.0, None),
         "lb" => ([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 45359237.0 / 1e8, None),
-        "oz" => ([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 45359237.0 / 1.6e9, None),
+        "oz" => (
+            [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            45359237.0 / 1.6e9,
+            None,
+        ),
 
         // Time (2)
         "s" => ([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1.0, None),
@@ -241,11 +254,19 @@ fn builtin_atom_spec(atom: &str) -> Option<([i8; FULL_DIM_COUNT], f64, Option<&'
         "kb" => ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 1000.0, None),
         "mb" => ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 1_000_000.0, None),
         "gb" => ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 1_000_000_000.0, None),
-        "tb" => ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 1_000_000_000_000.0, None),
+        "tb" => (
+            [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+            1_000_000_000_000.0,
+            None,
+        ),
         "kib" => ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 1024.0, None),
         "mib" => ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 1_048_576.0, None),
         "gib" => ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 1_073_741_824.0, None),
-        "tib" => ([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 1_099_511_627_776.0, None),
+        "tib" => (
+            [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+            1_099_511_627_776.0,
+            None,
+        ),
 
         // Angle (8)
         "rad" => ([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0], 1.0, None),
@@ -337,9 +358,9 @@ pub fn parse_unit_with_registry(expr: &str, reg: Option<&UnitRegistry>) -> BsRes
             while i < bytes.len() && (bytes[i] as char).is_ascii_digit() {
                 i += 1;
             }
-            exp = expr[estart..i]
-                .parse::<i8>()
-                .map_err(|_| BsError::new("T-214", format!("invalid unit exponent in '{}'", expr)))?;
+            exp = expr[estart..i].parse::<i8>().map_err(|_| {
+                BsError::new("T-214", format!("invalid unit exponent in '{}'", expr))
+            })?;
         }
 
         let effective_exp = sign * exp;

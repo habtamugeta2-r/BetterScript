@@ -28,7 +28,10 @@ fn check_reactive_cycles(prog: &Program, diags: &mut DiagnosticBag) {
             let span = deps[&start].1;
             diags.error(
                 "R-601",
-                format!("cyclic dependency among derived values involving '{}'", start),
+                format!(
+                    "cyclic dependency among derived values involving '{}'",
+                    start
+                ),
                 span,
             );
             break;
@@ -250,7 +253,10 @@ fn check_session_stmts(
                 if from == to {
                     diags.error(
                         "S-701",
-                        format!("session '{}': self-send '{}' -> '{}' is invalid", sname, from, to),
+                        format!(
+                            "session '{}': self-send '{}' -> '{}' is invalid",
+                            sname, from, to
+                        ),
                         *span,
                     );
                 }
@@ -344,7 +350,10 @@ fn check_catalogues(prog: &Program, diags: &mut DiagnosticBag) {
                 } else if !present.contains("other") {
                     diags.error(
                         "G-210",
-                        format!("catalogue '{}.{}': 'one' message must define 'other -> ...'", cat.name, msg.name),
+                        format!(
+                            "catalogue '{}.{}': 'one' message must define 'other -> ...'",
+                            cat.name, msg.name
+                        ),
                         msg.span,
                     );
                 }
@@ -375,7 +384,9 @@ fn check_views_and_a11y(prog: &Program, diags: &mut DiagnosticBag) {
 }
 
 fn has_prop(el: &ViewElement, keys: &[&str]) -> bool {
-    el.inline_props.iter().any(|(k, _)| keys.contains(&k.as_str()))
+    el.inline_props
+        .iter()
+        .any(|(k, _)| keys.contains(&k.as_str()))
         || el.props.iter().any(|p| keys.contains(&p.name.as_str()))
 }
 
@@ -387,7 +398,9 @@ fn check_view_nodes(
 ) {
     for n in nodes {
         match n {
-            ViewNode::For { key, body, span, .. } => {
+            ViewNode::For {
+                key, body, span, ..
+            } => {
                 // V-301: key= required on loops containing interactive/stateful elements
                 let has_interactive = body.iter().any(contains_interactive_or_behavior);
                 if has_interactive && key.is_none() {
@@ -416,7 +429,16 @@ fn check_view_nodes(
                 let tag = el.tag.as_str();
                 let is_interactive = matches!(
                     tag,
-                    "button" | "link" | "input" | "textarea" | "select" | "checkbox" | "radio" | "switch" | "slider" | "combobox"
+                    "button"
+                        | "link"
+                        | "input"
+                        | "textarea"
+                        | "select"
+                        | "checkbox"
+                        | "radio"
+                        | "switch"
+                        | "slider"
+                        | "combobox"
                 );
                 if is_interactive && inside_interactive {
                     diags.error(
@@ -433,7 +455,10 @@ fn check_view_nodes(
                 {
                     diags.error(
                         "A-101",
-                        format!("interactive '{}' lacks an accessible name (text or label)", tag),
+                        format!(
+                            "interactive '{}' lacks an accessible name (text or label)",
+                            tag
+                        ),
                         el.span,
                     );
                 }
@@ -480,7 +505,10 @@ fn check_view_nodes(
                     if *prev_heading > 0 && level > *prev_heading + 1 {
                         diags.error(
                             "A-104",
-                            format!("heading level skipped: h{} follows h{}", level, *prev_heading),
+                            format!(
+                                "heading level skipped: h{} follows h{}",
+                                level, *prev_heading
+                            ),
                             el.span,
                         );
                     }
@@ -554,10 +582,13 @@ fn check_style_items(items: &[StyleItem], diags: &mut DiagnosticBag) {
                 }
             }
             StyleItem::Rule { props, whens, .. } => {
-                if props.iter().any(|(k, _)| k == "transition" || k == "animation" || k == "motion")
-                    || whens
-                        .iter()
-                        .any(|(_, wp)| wp.iter().any(|(k, _)| k == "transition" || k == "animation"))
+                if props
+                    .iter()
+                    .any(|(k, _)| k == "transition" || k == "animation" || k == "motion")
+                    || whens.iter().any(|(_, wp)| {
+                        wp.iter()
+                            .any(|(k, _)| k == "transition" || k == "animation")
+                    })
                 {
                     has_motion = true;
                 }

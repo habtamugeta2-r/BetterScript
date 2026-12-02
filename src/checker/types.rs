@@ -64,6 +64,105 @@ pub struct StructMeta {
     pub is_linear: bool,
 }
 
+/// Global values installed by `stdlib::install_prelude` and the language
+/// runtime. The type checker resolves user bindings itself; identifiers in
+/// this set are provided by the implementation and are intentionally typed
+/// `Unknown` at analysis time (their runtime value is dynamic).
+const KNOWN_GLOBALS: &[&str] = &[
+    // prelude constructors & literals
+    "None", "Some", "Ok", "Err", "Secret", "Linear", "Set", "Stream", "Table", "grad",
+    // core functions
+    "print", "println", "eprintln", "len", "range", "type_of", "assert", "expect", "expect_eq",
+    "expect_validation_error", "query", "int", "float", "str", "bool", "bytes",
+    // colour constructors
+    "oklch", "oklab", "srgb", "p3",
+    // capability / utility namespaces
+    "Console", "Fs", "Files", "Env", "Process", "Clock", "Random", "Net", "Storage", "Audit",
+    "Security", "Identity", "uid", "Math", "Json", "Path", "Collation", "fmt", "Test",
+];
+
+fn is_known_global(name: &str) -> bool {
+    KNOWN_GLOBALS.contains(&name)
+}
+
+/// Implicit integer widening, per the numeric tower (§3.1). Signed values
+/// never widen into unsigned types and no type widens into a narrower one.
+fn int_widens(from: IntKind, to: IntKind) -> bool {
+    use IntKind::*;
+    if from == to {
+        return true;
+    }
+    let signed_from = matches!(from, I8 | I16 | I32 | I64);
+    let signed_to = matches!(to, I8 | I16 | I32 | I64);
+    let rank = |k: IntKind| match k {
+        I8 | U8 => 8u8,
+        I16 | U16 => 16,
+        I32 | U32 => 32,
+        I64 | U64 => 64,
+    };
+    if signed_from == signed_to {
+        rank(from) <= rank(to)
+    } else if signed_from && !signed_to {
+        false // signed -> unsigned is never implicit
+    } else {
+        // unsigned -> signed only when the signed type is strictly wider
+        rank(from) < rank(to)
+    }
+}
+
+fn is_float_ty(ty: &Ty) -> bool {
+    matches!(ty, Ty::Float(_))
+}
+
+fn contains_secret_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::Named(n, args) => {
+            n == "Secret" || args.iter().any(|a| contains_secret_ty(a))
+        }
+        Ty::Option(inner) | Ty::List(inner) | Ty::Borrow(_, inner) => contains_secret_ty(inner),
+        Ty::Vec(_, inner) => contains_secret_ty(inner),
+        Ty::Map(k, v) => contains_secret_ty(k) || contains_secret_ty(v),
+        Ty::Tuple(ts) => ts.iter().any(contains_secret_ty),
+        _ => false,
+    }
+}
+
+fn contains_linear_ty(ty: &Ty, structs: &HashMap<String, StructMeta>) -> bool {
+    match ty {
+        Ty::Named(n, args) => {
+            n == "Linear"
+                || structs.get(n).is_some_and(|m| m.is_linear)
+                || args.iter().any(|a| contains_linear_ty(a, structs))
+        }
+        Ty::Option(inner) | Ty::List(inner) | Ty::Borrow(_, inner) => {
+            contains_linear_ty(inner, structs)
+        }
+        Ty::Vec(_, inner) => contains_linear_ty(inner, structs),
+        Ty::Map(k, v) => contains_linear_ty(k, structs) || contains_linear_ty(v, structs),
+        Ty::Tuple(ts) => ts.iter().any(|t| contains_linear_ty(t, structs)),
+        _ => false,
+    }
+}
+
+fn is_handler_ty(ty: &Ty) -> bool {
+    matches!(ty, Ty::Named(n, _) if n.contains("Handler") || n.contains("Handle"))
+}
+
+/// The closed set of derivable operations (§3.2).
+const DERIVABLE: &[&str] = &[
+    "Eq", "Hash", "Debug", "Serialize", "Deserialize", "Display", "Default", "Ord", "Lens",
+];
+
+fn import_binding_names(imp: &ImportDecl) -> Vec<String> {
+    match &imp.kind {
+        ImportKind::Named(items) => items
+            .iter()
+            .map(|i| i.alias.clone().unwrap_or_else(|| i.name.clone()))
+            .collect(),
+        ImportKind::Default(n) | ImportKind::Namespace(n) => vec![n.clone()],
+    }
+}
+
 pub fn check_types(prog: &Program, diags: &mut DiagnosticBag) {
     let mut checker = TypeChecker::default();
     checker.collect_decls(prog, diags);
@@ -108,9 +207,10 @@ impl TypeChecker {
             TypeExpr::Never => Ty::Never,
             TypeExpr::Optional(inner) => Ty::Option(Box::new(self.resolve_type(inner))),
             TypeExpr::List(inner) => Ty::List(Box::new(self.resolve_type(inner))),
-            TypeExpr::Map(k, v) => {
-                Ty::Map(Box::new(self.resolve_type(k)), Box::new(self.resolve_type(v)))
-            }
+            TypeExpr::Map(k, v) => Ty::Map(
+                Box::new(self.resolve_type(k)),
+                Box::new(self.resolve_type(v)),
+            ),
             TypeExpr::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.resolve_type(t)).collect()),
             TypeExpr::Streamed(inner) => self.resolve_type(inner),
             TypeExpr::Borrow { mutable, inner } => {
@@ -118,7 +218,11 @@ impl TypeChecker {
             }
             TypeExpr::Fn { params, ret, uses } => Ty::Fn {
                 params: params.iter().map(|p| self.resolve_type(p)).collect(),
-                ret: Box::new(ret.as_ref().map(|r| self.resolve_type(r)).unwrap_or(Ty::Unit)),
+                ret: Box::new(
+                    ret.as_ref()
+                        .map(|r| self.resolve_type(r))
+                        .unwrap_or(Ty::Unit),
+                ),
                 uses: uses.clone(),
             },
             TypeExpr::Named(name, args) => match name.as_str() {
@@ -143,15 +247,27 @@ impl TypeChecker {
                 ),
                 "vec2" => Ty::Vec(
                     2,
-                    Box::new(args.first().map(|a| self.resolve_type(a)).unwrap_or(Ty::Float(FloatKind::F64))),
+                    Box::new(
+                        args.first()
+                            .map(|a| self.resolve_type(a))
+                            .unwrap_or(Ty::Float(FloatKind::F64)),
+                    ),
                 ),
                 "vec3" => Ty::Vec(
                     3,
-                    Box::new(args.first().map(|a| self.resolve_type(a)).unwrap_or(Ty::Float(FloatKind::F64))),
+                    Box::new(
+                        args.first()
+                            .map(|a| self.resolve_type(a))
+                            .unwrap_or(Ty::Float(FloatKind::F64)),
+                    ),
                 ),
                 "vec4" => Ty::Vec(
                     4,
-                    Box::new(args.first().map(|a| self.resolve_type(a)).unwrap_or(Ty::Float(FloatKind::F64))),
+                    Box::new(
+                        args.first()
+                            .map(|a| self.resolve_type(a))
+                            .unwrap_or(Ty::Float(FloatKind::F64)),
+                    ),
                 ),
                 _ => {
                     if let Ok(u) = parse_unit_with_registry(name, Some(&self.units)) {
@@ -176,6 +292,15 @@ impl TypeChecker {
         self.def("Ok", Ty::Unknown);
         self.def("Err", Ty::Unknown);
 
+        // Imported bindings are values in this module. Their concrete type is
+        // not resolved here (that is the loader's job), but they must be known
+        // so that use sites are not reported as undefined variables.
+        for imp in &prog.imports {
+            for name in import_binding_names(imp) {
+                self.def(&name, Ty::Unknown);
+            }
+        }
+
         for item in &prog.items {
             match &item.kind {
                 ItemKind::UnitDecl {
@@ -187,7 +312,12 @@ impl TypeChecker {
                     let base = base_unit.as_deref().unwrap_or("m");
                     if let Ok(mut u) = parse_unit_with_registry(base, Some(&self.units)) {
                         if let Some(Expr {
-                            kind: ExprKind::Binary { op: BinOp::Div, left, right },
+                            kind:
+                                ExprKind::Binary {
+                                    op: BinOp::Div,
+                                    left,
+                                    right,
+                                },
                             ..
                         }) = factor
                         {
@@ -210,6 +340,8 @@ impl TypeChecker {
                     }
                 }
                 ItemKind::Struct { name, fields, .. } => {
+                    // A struct name is also a value constructor (§13, §2.5).
+                    self.def(name, Ty::Named(name.clone(), vec![]));
                     let mut derives = Vec::new();
                     let mut has_eq_approx = false;
                     let mut is_copy = false;
@@ -254,11 +386,91 @@ impl TypeChecker {
                     }
                     if derives.iter().any(|d| d == "Debug") {
                         for (fname, fty) in &ftypes {
-                            if matches!(fty, Ty::Named(n, _) if n == "Secret") {
+                            if contains_secret_ty(fty) {
                                 diags.error(
                                     "O-312",
                                     format!(
                                         "cannot derive Debug for '{}' containing Secret field '{}'",
+                                        name, fname
+                                    ),
+                                    item.span,
+                                );
+                            }
+                        }
+                    }
+                    let has_derive = |d: &str| derives.iter().any(|x| x == d);
+                    for d in &derives {
+                        if !DERIVABLE.contains(&d.as_str()) {
+                            diags.warn(
+                                "O-316",
+                                format!("unknown derived operation '{}' on '{}'", d, name),
+                                item.span,
+                            );
+                        }
+                    }
+                    if has_derive("Hash") {
+                        for (fname, fty) in &ftypes {
+                            if is_float_ty(fty) || contains_secret_ty(fty)
+                                || contains_linear_ty(fty, &self.structs)
+                            {
+                                diags.error(
+                                    "O-313",
+                                    format!(
+                                        "cannot derive Hash for '{}': field '{}' is float, Secret or a resource",
+                                        name, fname
+                                    ),
+                                    item.span,
+                                );
+                            }
+                        }
+                    }
+                    if has_derive("Serialize") || has_derive("Deserialize") {
+                        let policy = item.attrs.iter().any(|a| a.name == "boundary_checked")
+                            || fields.iter().any(|f| {
+                                f.attrs.iter().any(|a| a.name == "boundary_checked")
+                            });
+                        for (fname, fty) in &ftypes {
+                            if contains_linear_ty(fty, &self.structs)
+                                || is_handler_ty(fty)
+                                || (contains_secret_ty(fty) && !policy)
+                            {
+                                diags.error(
+                                    "O-314",
+                                    format!(
+                                        "cannot derive Serialize/Deserialize for '{}': field '{}' is a resource, handler, or Secret without a policy",
+                                        name, fname
+                                    ),
+                                    item.span,
+                                );
+                            }
+                        }
+                    }
+                    if has_derive("Default") {
+                        let defaults: HashSet<&str> = fields
+                            .iter()
+                            .filter(|f| f.default.is_some())
+                            .map(|f| f.name.as_str())
+                            .collect();
+                        for (fname, fty) in &ftypes {
+                            if contains_linear_ty(fty, &self.structs) && !defaults.contains(fname.as_str()) {
+                                diags.error(
+                                    "O-315",
+                                    format!(
+                                        "cannot derive Default for '{}': resource field '{}' has no default",
+                                        name, fname
+                                    ),
+                                    item.span,
+                                );
+                            }
+                        }
+                    }
+                    if has_derive("Ord") {
+                        for (fname, fty) in &ftypes {
+                            if is_float_ty(fty) {
+                                diags.error(
+                                    "O-311",
+                                    format!(
+                                        "cannot derive Ord for '{}' containing float field '{}'; floating point has no total order",
                                         name, fname
                                     ),
                                     item.span,
@@ -283,11 +495,15 @@ impl TypeChecker {
                     variants,
                     ..
                 } => {
+                    // Both the enum and its (possibly qualified) variants are
+                    // usable as value expressions, e.g. `Shape.Cube` or `Cube`.
+                    self.def(name, Ty::Named(name.clone(), vec![]));
                     let mut names = Vec::new();
                     let mut arities = HashMap::new();
                     for v in variants {
                         names.push(v.name.clone());
                         arities.insert(v.name.clone(), v.fields.len());
+                        self.def(&v.name, Ty::Named(name.clone(), vec![]));
                     }
                     self.enums.insert(
                         name.clone(),
@@ -362,21 +578,48 @@ impl TypeChecker {
                     };
                     self.def(&f.name, fty);
                 }
-                ItemKind::Const { name, ty, .. } | ItemKind::Let { name, ty, .. } => {
-                    let t = ty.as_ref().map(|x| self.resolve_type(x)).unwrap_or(Ty::Unknown);
+                ItemKind::Const { name, ty, .. }
+                | ItemKind::Let { name, ty, .. }
+                | ItemKind::Store { name, ty, .. } => {
+                    let t = ty
+                        .as_ref()
+                        .map(|x| self.resolve_type(x))
+                        .unwrap_or(Ty::Unknown);
                     self.def(name, t);
                 }
                 ItemKind::State { name, ty, .. } => {
                     if ty.is_none() {
                         // State requires type annotation in full spec (unless script mode)
                     }
-                    let t = ty.as_ref().map(|x| self.resolve_type(x)).unwrap_or(Ty::Unknown);
+                    let t = ty
+                        .as_ref()
+                        .map(|x| self.resolve_type(x))
+                        .unwrap_or(Ty::Unknown);
                     self.def(name, t);
                 }
                 ItemKind::Derived { name, ty, .. } => {
-                    let t = ty.as_ref().map(|x| self.resolve_type(x)).unwrap_or(Ty::Unknown);
+                    let t = ty
+                        .as_ref()
+                        .map(|x| self.resolve_type(x))
+                        .unwrap_or(Ty::Unknown);
                     self.def(name, t);
                 }
+                ItemKind::TypeAlias { name, ty, .. } => {
+                    self.def(name, self.resolve_type(ty));
+                }
+                // These declarations materialise a runtime module / value
+                // with the declared name (see `eval::eval_program_in`).
+                ItemKind::RelDecl(r) => self.def(&r.name, Ty::Unknown),
+                ItemKind::SessionDecl(s) => self.def(&s.name, Ty::Unknown),
+                ItemKind::CatalogueDecl(c) => self.def(&c.name, Ty::Unknown),
+                ItemKind::TokensDecl(t) => self.def(&t.name, Ty::Unknown),
+                ItemKind::ServiceDecl(s) => self.def(&s.name, Ty::Unknown),
+                ItemKind::CapabilityDecl(c) => self.def(&c.name, Ty::Unknown),
+                ItemKind::Component(c) => self.def(&c.name, Ty::Unknown),
+                ItemKind::Behavior(b) => self.def(&b.name, Ty::Unknown),
+                ItemKind::Mixin(m) => self.def(&m.name, Ty::Unknown),
+                ItemKind::ViewDecl(v) => self.def(&v.name, Ty::Unknown),
+                ItemKind::Validator { fn_name, .. } => self.def(fn_name, Ty::Unknown),
                 _ => {}
             }
         }
@@ -391,33 +634,54 @@ impl TypeChecker {
     fn check_item(&mut self, item: &Item, diags: &mut DiagnosticBag) {
         match &item.kind {
             ItemKind::Fn(f) => self.check_fn(f, diags),
-            ItemKind::Const { name, ty, value } | ItemKind::Let { name, ty, value, .. } => {
+            ItemKind::Const { name, ty, value }
+            | ItemKind::Let {
+                name, ty, value, ..
+            } => {
                 let expected = ty.as_ref().map(|t| self.resolve_type(t));
                 let inferred = self.check_expr(value, expected.as_ref(), diags);
-                if let Some(exp) = expected {
+                let bound = if let Some(exp) = expected {
                     self.check_assignable(&inferred, &exp, item.span, diags);
-                    self.def(name, exp);
+                    exp
                 } else {
-                    self.def(name, inferred);
-                }
+                    inferred
+                };
+                self.def(name, bound);
             }
-            ItemKind::State { name, ty, value, .. } => {
+            ItemKind::State {
+                name, ty, value, ..
+            } => {
                 let expected = ty.as_ref().map(|t| self.resolve_type(t));
                 let inferred = self.check_expr(value, expected.as_ref(), diags);
-                if let Some(exp) = expected {
+                let bound = if let Some(exp) = expected {
                     self.check_assignable(&inferred, &exp, item.span, diags);
+                    exp
                 } else {
-                    self.def(name, inferred);
-                }
+                    inferred
+                };
+                self.def(name, bound);
+            }
+            ItemKind::Store { name, ty, value, .. } => {
+                let expected = ty.as_ref().map(|t| self.resolve_type(t));
+                let inferred = self.check_expr(value, expected.as_ref(), diags);
+                let bound = if let Some(exp) = expected {
+                    self.check_assignable(&inferred, &exp, item.span, diags);
+                    exp
+                } else {
+                    inferred
+                };
+                self.def(name, bound);
             }
             ItemKind::Derived { name, ty, body } => {
                 let expected = ty.as_ref().map(|t| self.resolve_type(t));
                 let inferred = self.check_expr(body, expected.as_ref(), diags);
-                if let Some(exp) = expected {
+                let bound = if let Some(exp) = expected {
                     self.check_assignable(&inferred, &exp, item.span, diags);
+                    exp
                 } else {
-                    self.def(name, inferred);
-                }
+                    inferred
+                };
+                self.def(name, bound);
             }
             ItemKind::Impl { methods, .. } => {
                 for m in methods {
@@ -427,7 +691,10 @@ impl TypeChecker {
             ItemKind::Component(c) => {
                 self.push();
                 for p in &c.params {
-                    let t = p.ty.as_ref().map(|x| self.resolve_type(x)).unwrap_or(Ty::Unknown);
+                    let t =
+                        p.ty.as_ref()
+                            .map(|x| self.resolve_type(x))
+                            .unwrap_or(Ty::Unknown);
                     self.def(&p.name, t);
                 }
                 for sub in &c.logic {
@@ -438,7 +705,10 @@ impl TypeChecker {
             ItemKind::Behavior(b) => {
                 self.push();
                 for p in &b.params {
-                    let t = p.ty.as_ref().map(|x| self.resolve_type(x)).unwrap_or(Ty::Unknown);
+                    let t =
+                        p.ty.as_ref()
+                            .map(|x| self.resolve_type(x))
+                            .unwrap_or(Ty::Unknown);
                     self.def(&p.name, t);
                 }
                 for sub in &b.logic {
@@ -457,7 +727,10 @@ impl TypeChecker {
     fn check_fn(&mut self, f: &FnDecl, diags: &mut DiagnosticBag) {
         self.push();
         for p in &f.params {
-            let t = p.ty.as_ref().map(|x| self.resolve_type(x)).unwrap_or(Ty::Unknown);
+            let t =
+                p.ty.as_ref()
+                    .map(|x| self.resolve_type(x))
+                    .unwrap_or(Ty::Unknown);
             self.def(&p.name, t);
         }
         let ret = f.return_type.as_ref().map(|t| self.resolve_type(t));
@@ -470,7 +743,12 @@ impl TypeChecker {
         self.pop();
     }
 
-    fn check_block(&mut self, block: &Block, expected: Option<&Ty>, diags: &mut DiagnosticBag) -> Ty {
+    fn check_block(
+        &mut self,
+        block: &Block,
+        expected: Option<&Ty>,
+        diags: &mut DiagnosticBag,
+    ) -> Ty {
         self.push();
         for s in &block.stmts {
             self.check_stmt(s, diags);
@@ -486,7 +764,20 @@ impl TypeChecker {
 
     fn check_stmt(&mut self, stmt: &Stmt, diags: &mut DiagnosticBag) {
         match stmt {
-            Stmt::Let { name, ty, value, span, .. } | Stmt::State { name, ty, value, span, .. } => {
+            Stmt::Let {
+                name,
+                ty,
+                value,
+                span,
+                ..
+            }
+            | Stmt::State {
+                name,
+                ty,
+                value,
+                span,
+                ..
+            } => {
                 let expected = ty.as_ref().map(|t| self.resolve_type(t));
                 let inf = self.check_expr(value, expected.as_ref(), diags);
                 if let Some(exp) = expected {
@@ -496,7 +787,12 @@ impl TypeChecker {
                     self.def(name, inf);
                 }
             }
-            Stmt::Derived { name, ty, body, span } => {
+            Stmt::Derived {
+                name,
+                ty,
+                body,
+                span,
+            } => {
                 let expected = ty.as_ref().map(|t| self.resolve_type(t));
                 let inf = self.check_expr(body, expected.as_ref(), diags);
                 if let Some(exp) = expected {
@@ -506,7 +802,9 @@ impl TypeChecker {
                     self.def(name, inf);
                 }
             }
-            Stmt::Effect { body, when_cond, .. } => {
+            Stmt::Effect {
+                body, when_cond, ..
+            } => {
                 if let Some(w) = when_cond {
                     let wt = self.check_expr(w, Some(&Ty::Bool), diags);
                     if !matches!(wt, Ty::Bool | Ty::Unknown) {
@@ -522,7 +820,12 @@ impl TypeChecker {
                     self.check_assignable(&inf, &ex, *span, diags);
                 }
             }
-            Stmt::For { pattern, iter, body, .. } => {
+            Stmt::For {
+                pattern,
+                iter,
+                body,
+                ..
+            } => {
                 let it = self.check_expr(iter, None, diags);
                 self.push();
                 if let Ty::List(elem) = it {
@@ -534,7 +837,14 @@ impl TypeChecker {
                 self.pop();
             }
             Stmt::While { cond, body, .. } => {
-                let _ = self.check_expr(cond, None, diags);
+                let ct = self.check_expr(cond, Some(&Ty::Bool), diags);
+                if !matches!(ct, Ty::Bool | Ty::Unknown) {
+                    diags.error(
+                        "T-214",
+                        format!("while condition must be bool, found {:?}", ct),
+                        cond.span,
+                    );
+                }
                 let _ = self.check_block(body, None, diags);
             }
             Stmt::Loop { body, .. }
@@ -570,7 +880,9 @@ impl TypeChecker {
                     }
                 }
             }
-            Pattern::Variant { variant, fields, .. } => {
+            Pattern::Variant {
+                variant, fields, ..
+            } => {
                 if variant == "Some" && fields.len() == 1 {
                     if let Ty::Option(inner) = ty {
                         self.bind_pattern_types(&fields[0], inner);
@@ -602,6 +914,22 @@ impl TypeChecker {
         }
     }
 
+    /// Resolve a field access against known record metadata. Borrows are
+    /// transparent for field projection (`&mut T` still exposes `T`'s fields).
+    fn field_type(&self, base: &Ty, name: &str) -> Ty {
+        match base {
+            Ty::Borrow(_, inner) => self.field_type(inner, name),
+            Ty::Named(n, _) => self
+                .structs
+                .get(n)
+                .and_then(|m| m.fields.iter().find(|(f, _)| f == name).map(|(_, t)| t.clone()))
+                .unwrap_or(Ty::Unknown),
+            Ty::Option(inner) if name == "value" => (**inner).clone(),
+            Ty::Result(ok, _) if name == "value" => (**ok).clone(),
+            _ => Ty::Unknown,
+        }
+    }
+
     fn check_expr(&mut self, expr: &Expr, expected: Option<&Ty>, diags: &mut DiagnosticBag) -> Ty {
         let span = expr.span;
         match &expr.kind {
@@ -630,13 +958,31 @@ impl TypeChecker {
             ExprKind::Bytes(_) => Ty::Bytes,
             ExprKind::UnitLit => Ty::Unit,
             ExprKind::TokenRef { .. } => Ty::Unknown,
-            ExprKind::Ident(n) => self.lookup(n).unwrap_or(Ty::Unknown),
+            ExprKind::Ident(n) => {
+                if let Some(t) = self.lookup(n) {
+                    t
+                } else if is_known_global(n) {
+                    Ty::Unknown
+                } else {
+                    diags.error(
+                        "N-201",
+                        format!("undefined variable '{}'", n),
+                        span,
+                    );
+                    Ty::Unknown
+                }
+            }
             ExprKind::List(elems) => {
                 if let Some(Ty::Vec(arity, elem_ty)) = expected {
                     if elems.len() != *arity as usize {
                         diags.error(
                             "T-214",
-                            format!("expected vec{} with {} elements, found {}", arity, arity, elems.len()),
+                            format!(
+                                "expected vec{} with {} elements, found {}",
+                                arity,
+                                arity,
+                                elems.len()
+                            ),
                             span,
                         );
                     }
@@ -648,6 +994,8 @@ impl TypeChecker {
                 }
                 let inner_exp = match expected {
                     Some(Ty::List(t)) => Some(t.as_ref()),
+                    // `store s: table<T by k> = [...]` is seeded from a list.
+                    Some(Ty::Named(_, args)) => args.first(),
                     _ => None,
                 };
                 let mut first_ty = Ty::Unknown;
@@ -672,9 +1020,12 @@ impl TypeChecker {
                 }
                 Ty::Map(Box::new(kt), Box::new(vt))
             }
-            ExprKind::Tuple(elems) => {
-                Ty::Tuple(elems.iter().map(|e| self.check_expr(e, None, diags)).collect())
-            }
+            ExprKind::Tuple(elems) => Ty::Tuple(
+                elems
+                    .iter()
+                    .map(|e| self.check_expr(e, None, diags))
+                    .collect(),
+            ),
             ExprKind::StructLit { name, fields } => {
                 for (_, v) in fields {
                     let _ = self.check_expr(v, None, diags);
@@ -713,7 +1064,11 @@ impl TypeChecker {
             } => {
                 let ct = self.check_expr(cond, Some(&Ty::Bool), diags);
                 if !matches!(ct, Ty::Bool | Ty::Unknown) {
-                    diags.error("T-214", format!("if condition must be bool, found {:?}", ct), cond.span);
+                    diags.error(
+                        "T-214",
+                        format!("if condition must be bool, found {:?}", ct),
+                        cond.span,
+                    );
                 }
                 let tt = self.check_expr(then_branch, expected, diags);
                 if let Some(eb) = else_branch {
@@ -747,7 +1102,14 @@ impl TypeChecker {
                         self.bind_pattern_types(pat, &scrut);
                     }
                     if let Some(g) = &arm.guard {
-                        let _ = self.check_expr(g, Some(&Ty::Bool), diags);
+                        let gt = self.check_expr(g, Some(&Ty::Bool), diags);
+                        if !matches!(gt, Ty::Bool | Ty::Unknown) {
+                            diags.error(
+                                "T-214",
+                                format!("match guard must be bool, found {:?}", gt),
+                                g.span,
+                            );
+                        }
                     }
                     let bt = self.check_expr(&arm.body, expected, diags);
                     if i == 0 {
@@ -757,19 +1119,36 @@ impl TypeChecker {
                 }
                 res_ty
             }
-            ExprKind::Block(b)
-            | ExprKind::Transaction(b)
-            | ExprKind::Handle { body: b, .. } => self.check_block(b, expected, diags),
+            ExprKind::Block(b) | ExprKind::Transaction(b) | ExprKind::Handle { body: b, .. } => {
+                self.check_block(b, expected, diags)
+            }
             ExprKind::Call { callee, args } => {
                 let cty = self.check_expr(callee, None, diags);
+                if let Ty::Fn { params, ret, .. } = &cty {
+                    // A function's signature is part of its type: arity and
+                    // parameter types are checked at every call site (§2.3).
+                    if params.len() != args.len() {
+                        diags.error(
+                            "T-214",
+                            format!(
+                                "call expects {} argument(s), found {}",
+                                params.len(),
+                                args.len()
+                            ),
+                            span,
+                        );
+                    }
+                    for (a, p) in args.iter().zip(params.iter()) {
+                        let at = self.check_expr(&a.value, Some(p), diags);
+                        self.check_assignable(&at, p, a.value.span, diags);
+                    }
+                    let r = ret.clone();
+                    return *r;
+                }
                 for a in args {
                     let _ = self.check_expr(&a.value, None, diags);
                 }
-                if let Ty::Fn { ret, .. } = cty {
-                    *ret
-                } else {
-                    Ty::Unknown
-                }
+                Ty::Unknown
             }
             ExprKind::MethodCall { expr, method, args } => {
                 // Check G-213: str ordering without Collation; Math.sin/cos/tan requiring angle
@@ -783,7 +1162,10 @@ impl TypeChecker {
                             if !u.is_angle() {
                                 diags.error(
                                     "T-214",
-                                    format!("Math.{} requires angle dimension (rad/deg), found '{}'", method, u),
+                                    format!(
+                                        "Math.{} requires angle dimension (rad/deg), found '{}'",
+                                        method, u
+                                    ),
                                     span,
                                 );
                             }
@@ -803,11 +1185,25 @@ impl TypeChecker {
                         span,
                     );
                 }
-                Ty::Unknown
+                match method.as_str() {
+                    "len" => Ty::Int(IntKind::I64),
+                    "is_err" | "is_ok" | "validate" => Ty::Bool,
+                    _ => Ty::Unknown,
+                }
             }
-            ExprKind::Field { expr, .. } | ExprKind::Index { expr, .. } => {
-                let _ = self.check_expr(expr, None, diags);
-                Ty::Unknown
+            ExprKind::Field { expr, name } => {
+                let base = self.check_expr(expr, None, diags);
+                self.field_type(&base, name)
+            }
+            ExprKind::Index { expr, index } => {
+                let base = self.check_expr(expr, None, diags);
+                let _ = self.check_expr(index, None, diags);
+                match base {
+                    Ty::List(t) | Ty::Vec(_, t) => *t,
+                    Ty::Map(_, v) => *v,
+                    Ty::Tuple(_) => Ty::Unknown, // constant index folding is a runtime concern
+                    _ => Ty::Unknown,
+                }
             }
             ExprKind::Try(inner) => match self.check_expr(inner, None, diags) {
                 Ty::Result(ok, _) | Ty::Option(ok) => *ok,
@@ -817,7 +1213,10 @@ impl TypeChecker {
                 self.push();
                 let mut pts = Vec::new();
                 for p in params {
-                    let t = p.ty.as_ref().map(|x| self.resolve_type(x)).unwrap_or(Ty::Unknown);
+                    let t =
+                        p.ty.as_ref()
+                            .map(|x| self.resolve_type(x))
+                            .unwrap_or(Ty::Unknown);
                     self.def(&p.name, t.clone());
                     pts.push(t);
                 }
@@ -879,7 +1278,9 @@ impl TypeChecker {
                     }
                     Ty::Float(FloatKind::F64)
                 }
-                (Ty::Quantity(u), _) | (_, Ty::Quantity(u)) if !matches!(lt, Ty::Unknown) && !matches!(rt, Ty::Unknown) => {
+                (Ty::Quantity(u), _) | (_, Ty::Quantity(u))
+                    if !matches!(lt, Ty::Unknown) && !matches!(rt, Ty::Unknown) =>
+                {
                     diags.error(
                         "T-214",
                         format!("cannot add/subtract quantity '{}' and scalar", u),
@@ -954,19 +1355,44 @@ impl TypeChecker {
         }
     }
 
+    /// Structural assignability. `Unknown` is the dynamic escape hatch and
+    /// `Never` is bottom (assignable to everything); every other pair must be
+    /// justified. This is the gate that keeps mismatched types from silently
+    /// compiling (§3, T-214/T-271).
     fn check_assignable(&self, got: &Ty, expected: &Ty, span: Span, diags: &mut DiagnosticBag) {
         if matches!(got, Ty::Unknown | Ty::Never) || matches!(expected, Ty::Unknown) {
             return;
         }
+        let mismatch = |diags: &mut DiagnosticBag| {
+            diags.error(
+                "T-214",
+                format!("type mismatch: expected {:?}, found {:?}", expected, got),
+                span,
+            );
+        };
         match (got, expected) {
-            (Ty::Int(IntKind::I64), Ty::Float(FloatKind::F64))
-            | (Ty::Int(IntKind::U64), Ty::Float(FloatKind::F64)) => {
-                diags.error(
-                    "T-271",
-                    "implicit i64/u64 -> f64 loses precision; use explicit .to_float()",
-                    span,
-                );
+            (Ty::Unit, Ty::Unit)
+            | (Ty::Bool, Ty::Bool)
+            | (Ty::Char, Ty::Char)
+            | (Ty::Str, Ty::Str)
+            | (Ty::Bytes, Ty::Bytes) => {}
+            (Ty::Int(a), Ty::Int(b)) => {
+                if !int_widens(*a, *b) {
+                    mismatch(diags);
+                }
             }
+            (Ty::Int(k), Ty::Float(_)) => {
+                if matches!(k, IntKind::I64 | IntKind::U64) {
+                    diags.error(
+                        "T-271",
+                        "implicit i64/u64 -> f64 loses precision; use explicit .to_float()",
+                        span,
+                    );
+                }
+            }
+            (Ty::Float(a), Ty::Float(b)) if a == b => {}
+            (Ty::Float(FloatKind::F32), Ty::Float(FloatKind::F64)) => {}
+            (Ty::Float(_), Ty::Float(_)) => mismatch(diags),
             (Ty::Quantity(u1), Ty::Quantity(u2)) => {
                 if !u1.compatible_with(u2) {
                     diags.error(
@@ -976,14 +1402,103 @@ impl TypeChecker {
                     );
                 }
             }
+            // A dimensionless quantity is an interoperable scalar.
+            (Ty::Quantity(u), Ty::Int(_)) | (Ty::Quantity(u), Ty::Float(_))
+                if u.is_dimensionless() => {}
             (Ty::Vec(a1, e1), Ty::Vec(a2, e2)) => {
                 if a1 != a2 {
-                    diags.error("T-214", format!("expected vec{}, found vec{}", a2, a1), span);
+                    diags.error(
+                        "T-214",
+                        format!("expected vec{}, found vec{}", a2, a1),
+                        span,
+                    );
                 } else {
                     self.check_assignable(e1, e2, span, diags);
                 }
             }
-            _ => {}
+            (Ty::List(a), Ty::List(b)) => self.check_assignable(a, b, span, diags),
+            // A list literal is the legal initialiser for an indexed table.
+            (Ty::List(a), Ty::Named(n, args)) if n == "table" => {
+                if let Some(b) = args.first() {
+                    self.check_assignable(a, b, span, diags);
+                }
+            }
+            (Ty::Map(k1, v1), Ty::Map(k2, v2)) => {
+                self.check_assignable(k1, k2, span, diags);
+                self.check_assignable(v1, v2, span, diags);
+            }
+            (Ty::Option(a), Ty::Option(b)) => self.check_assignable(a, b, span, diags),
+            (Ty::Result(a1, b1), Ty::Result(a2, b2)) => {
+                self.check_assignable(a1, a2, span, diags);
+                self.check_assignable(b1, b2, span, diags);
+            }
+            (Ty::Tuple(a), Ty::Tuple(b)) => {
+                if a.len() != b.len() {
+                    mismatch(diags);
+                } else {
+                    for (x, y) in a.iter().zip(b.iter()) {
+                        self.check_assignable(x, y, span, diags);
+                    }
+                }
+            }
+            (Ty::Borrow(m1, a), Ty::Borrow(m2, b)) => {
+                // `&mut T` is a subtype of `&T` (§15).
+                if *m1 && !*m2 {
+                    mismatch(diags);
+                } else {
+                    self.check_assignable(a, b, span, diags);
+                }
+            }
+            (
+                Ty::Fn {
+                    params: pa,
+                    ret: ra,
+                    uses: ua,
+                },
+                Ty::Fn {
+                    params: pb,
+                    ret: rb,
+                    uses: ub,
+                },
+            ) => {
+                if pa.len() != pb.len() {
+                    mismatch(diags);
+                } else {
+                    // Parameters are contravariant, returns covariant (§2.3).
+                    for (x, y) in pb.iter().zip(pa.iter()) {
+                        self.check_assignable(x, y, span, diags);
+                    }
+                    self.check_assignable(ra, rb, span, diags);
+                    // Effect rows are sets: a smaller row is a subtype of a
+                    // larger one (`uses { Random } <: uses { Random, Net }`).
+                    let extra: Vec<&str> = ua
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|c| !ub.iter().any(|x| x == c))
+                        .collect();
+                    if !extra.is_empty() {
+                        diags.error(
+                            "T-214",
+                            format!(
+                                "effect row uses {{ {} }} is not a subtype of uses {{ {} }}",
+                                ua.join(", "),
+                                ub.join(", ")
+                            ),
+                            span,
+                        );
+                    }
+                }
+            }
+            (Ty::Named(n1, a1), Ty::Named(n2, a2)) => {
+                if n1 != n2 || a1.len() != a2.len() {
+                    mismatch(diags);
+                } else {
+                    for (x, y) in a1.iter().zip(a2.iter()) {
+                        self.check_assignable(x, y, span, diags);
+                    }
+                }
+            }
+            _ => mismatch(diags),
         }
     }
 
@@ -998,10 +1513,7 @@ impl TypeChecker {
         let has_default = arms.iter().any(|a| a.pattern.is_none());
         let has_wildcard = arms.iter().any(|a| {
             a.guard.is_none()
-                && matches!(
-                    a.pattern,
-                    Some(Pattern::Wildcard) | Some(Pattern::Ident(_))
-                )
+                && matches!(a.pattern, Some(Pattern::Wildcard) | Some(Pattern::Ident(_)))
         });
 
         let mut covered: HashSet<String> = HashSet::new();
@@ -1035,7 +1547,10 @@ impl TypeChecker {
                     if !missing.is_empty() {
                         diags.error(
                             "T-260",
-                            format!("non-exhaustive match on Option; unmatched: {}", missing.join(", ")),
+                            format!(
+                                "non-exhaustive match on Option; unmatched: {}",
+                                missing.join(", ")
+                            ),
                             span,
                         );
                     }
@@ -1061,7 +1576,10 @@ impl TypeChecker {
                     if !missing.is_empty() {
                         diags.error(
                             "T-260",
-                            format!("non-exhaustive match on Result; unmatched: {}", missing.join(", ")),
+                            format!(
+                                "non-exhaustive match on Result; unmatched: {}",
+                                missing.join(", ")
+                            ),
                             span,
                         );
                     }
@@ -1072,7 +1590,10 @@ impl TypeChecker {
                     if has_default && !meta.open {
                         diags.warn(
                             "T-262",
-                            format!("'default:' on closed enum '{}' absorbs future variants", ename),
+                            format!(
+                                "'default:' on closed enum '{}' absorbs future variants",
+                                ename
+                            ),
                             span,
                         );
                     }

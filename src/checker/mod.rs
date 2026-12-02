@@ -4,7 +4,7 @@ pub mod ownership;
 pub mod refinement;
 pub mod types;
 
-use crate::ast::{ItemKind, Program};
+use crate::ast::{ImportKind, ItemKind, Program};
 use crate::diagnostic::DiagnosticBag;
 use authority::AuditReport;
 
@@ -16,6 +16,7 @@ pub struct CheckResult {
 
 pub fn check_program(prog: &Program) -> CheckResult {
     let mut diags = DiagnosticBag::default();
+    check_imports(prog, &mut diags);
     types::check_types(prog, &mut diags);
     refinement::check_refinements(prog, &mut diags);
     ownership::check_ownership(prog, &mut diags);
@@ -24,6 +25,33 @@ pub fn check_program(prog: &Program) -> CheckResult {
     CheckResult {
         diagnostics: diags,
         audit,
+    }
+}
+
+fn check_imports(prog: &Program, diags: &mut DiagnosticBag) {
+    let mut bindings = std::collections::HashMap::<String, crate::diagnostic::Span>::new();
+    for imp in &prog.imports {
+        let names: Vec<String> = match &imp.kind {
+            ImportKind::Named(items) => items
+                .iter()
+                .map(|item| item.alias.clone().unwrap_or_else(|| item.name.clone()))
+                .collect(),
+            ImportKind::Default(name) | ImportKind::Namespace(name) => vec![name.clone()],
+        };
+        for name in names {
+            if bindings.contains_key(&name) {
+                diags.error(
+                    "N-202",
+                    format!(
+                        "import binding '{}' is ambiguous or conflicts with an earlier import",
+                        name
+                    ),
+                    imp.span,
+                );
+            } else {
+                bindings.insert(name, imp.span);
+            }
+        }
     }
 }
 

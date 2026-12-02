@@ -176,8 +176,11 @@ impl<'a> Lexer<'a> {
                     pending_continuation = true;
                     continue;
                 }
-                return Err(BsError::new("L-101", "unexpected '\\' outside string or line continuation")
-                    .with_span(sp));
+                return Err(BsError::new(
+                    "L-101",
+                    "unexpected '\\' outside string or line continuation",
+                )
+                .with_span(sp));
             }
 
             // End of line
@@ -191,13 +194,16 @@ impl<'a> Lexer<'a> {
                         .map(|t| is_continuation_token(&t.kind))
                         .unwrap_or(false);
                     // Also peek ahead to see if next non-blank line starts with '.' (method chain, not `.cls:`)
-                    let after_colon = matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Colon));
+                    let after_colon =
+                        matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Colon));
                     let next_starts_dot = !after_colon && self.next_nonblank_starts_with_dot();
                     if cont || next_starts_dot {
                         pending_continuation = true;
                     } else if !matches!(
                         tokens.last().map(|t| &t.kind),
-                        None | Some(TokenKind::Newline) | Some(TokenKind::Indent) | Some(TokenKind::Dedent)
+                        None | Some(TokenKind::Newline)
+                            | Some(TokenKind::Indent)
+                            | Some(TokenKind::Dedent)
                     ) {
                         tokens.push(Token::new(TokenKind::Newline, sp));
                     }
@@ -219,7 +225,10 @@ impl<'a> Lexer<'a> {
                         text.push(c);
                         self.advance();
                     }
-                    tokens.push(Token::new(TokenKind::DocComment(text.trim().to_string()), sp));
+                    tokens.push(Token::new(
+                        TokenKind::DocComment(text.trim().to_string()),
+                        sp,
+                    ));
                 } else {
                     while let Some(c) = self.peek() {
                         if c == '\n' {
@@ -457,7 +466,9 @@ impl<'a> Lexer<'a> {
 
     fn lex_escape(&mut self, start: Span) -> BsResult<char> {
         let Some(c) = self.advance() else {
-            return Err(BsError::new("L-102", "unexpected end of file in escape sequence").with_span(start));
+            return Err(
+                BsError::new("L-102", "unexpected end of file in escape sequence").with_span(start),
+            );
         };
         match c {
             '"' => Ok('"'),
@@ -469,8 +480,10 @@ impl<'a> Lexer<'a> {
             '0' => Ok('\0'),
             '{' => Ok('{'),
             '}' => Ok('}'),
-            other => Err(BsError::new("L-104", format!("unknown escape sequence '\\{}'", other))
-                .with_span(start)),
+            other => Err(
+                BsError::new("L-104", format!("unknown escape sequence '\\{}'", other))
+                    .with_span(start),
+            ),
         }
     }
 
@@ -481,7 +494,9 @@ impl<'a> Lexer<'a> {
                 return Err(BsError::new("L-102", "empty character literal").with_span(start))
             }
             Some(c) => c,
-            None => return Err(BsError::new("L-102", "unterminated character literal").with_span(start)),
+            None => {
+                return Err(BsError::new("L-102", "unterminated character literal").with_span(start))
+            }
         };
         if self.advance() != Some('\'') {
             return Err(BsError::new("L-102", "unterminated character literal").with_span(start));
@@ -528,7 +543,9 @@ impl<'a> Lexer<'a> {
                 }
             }
             if bin.is_empty() {
-                return Err(BsError::new("L-105", "expected binary digits after 0b").with_span(start));
+                return Err(
+                    BsError::new("L-105", "expected binary digits after 0b").with_span(start)
+                );
             }
             let val = i64::from_str_radix(&bin, 2)
                 .map_err(|_| BsError::new("L-105", "integer literal overflow").with_span(start))?;
@@ -674,8 +691,7 @@ impl<'a> Lexer<'a> {
                     break;
                 }
             }
-        } else if self.peek_n(1) == Some('-')
-            && self.peek_n(2).is_some_and(|c| c.is_ascii_digit())
+        } else if self.peek_n(1) == Some('-') && self.peek_n(2).is_some_and(|c| c.is_ascii_digit())
         {
             unit.push(self.advance().unwrap());
             unit.push(self.advance().unwrap());
@@ -867,11 +883,10 @@ impl<'a> Lexer<'a> {
                 }
             }
             other => {
-                return Err(BsError::new(
-                    "L-101",
-                    format!("unexpected character '{}'", other),
-                )
-                .with_span(sp));
+                return Err(
+                    BsError::new("L-101", format!("unexpected character '{}'", other))
+                        .with_span(sp),
+                );
             }
         };
         Ok(Token::new(kind, sp))
@@ -884,9 +899,7 @@ impl<'a> Lexer<'a> {
                 return false;
             }
         }
-        !self
-            .peek_n(chars.len())
-            .is_some_and(is_ident_continue)
+        !self.peek_n(chars.len()).is_some_and(is_ident_continue)
     }
 }
 

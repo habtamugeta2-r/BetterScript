@@ -1,7 +1,7 @@
 use crate::canon::sha256_hex;
 use crate::diagnostic::{BsError, BsResult};
 use crate::eval::Runtime;
-use crate::units::parse_unit;
+use crate::units::{parse_unit, Unit};
 use crate::value::{format_float, AuditRecord, CapToken, Env, StoreData, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,6 +16,141 @@ fn native(
         name: name.to_string(),
         required_caps: caps.iter().map(|s| s.to_string()).collect(),
         func: Rc::new(f),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared helpers for the standard library. Every fallible operation returns
+// `Result` (§14, rule 2), and units are preserved by quantity-aware helpers
+// (§14, rule 3).
+// ---------------------------------------------------------------------------
+
+fn arg_at<'a>(args: &'a [Value], i: usize, function: &str) -> BsResult<&'a Value> {
+    args.get(i)
+        .ok_or_else(|| BsError::new("R-101", format!("{}: missing argument {}", function, i + 1)))
+}
+
+fn str_at<'a>(args: &'a [Value], i: usize, function: &str) -> BsResult<&'a str> {
+    match arg_at(args, i, function)? {
+        Value::Str(s) => Ok(s.as_str()),
+        other => Err(BsError::new(
+            "T-214",
+            format!("{}: expected str, found {}", function, other.type_name()),
+        )),
+    }
+}
+
+fn int_at(args: &[Value], i: usize, function: &str) -> BsResult<i64> {
+    match arg_at(args, i, function)? {
+        Value::Int(n) => Ok(*n),
+        other => Err(BsError::new(
+            "T-214",
+            format!("{}: expected i64, found {}", function, other.type_name()),
+        )),
+    }
+}
+
+fn number(v: &Value) -> BsResult<f64> {
+    match v {
+        Value::Int(i) => Ok(*i as f64),
+        Value::Float(f) => Ok(*f),
+        Value::Quantity { val, unit } => Ok(*val * unit.scale),
+        other => Err(BsError::new(
+            "T-214",
+            format!("expected number, found {}", other.type_name()),
+        )),
+    }
+}
+
+/// Copy the elements of any sequence-like value into a plain `Vec`.
+fn elements(v: &Value) -> BsResult<Vec<Value>> {
+    match v {
+        Value::List(items) => Ok(items.borrow().clone()),
+        Value::Tuple(items) => Ok(items.clone()),
+        Value::Set(items) => Ok(items.borrow().clone()),
+        Value::Stream(items) => Ok(items.clone()),
+        Value::Map(entries) => Ok(entries
+            .borrow()
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect()),
+        other => Err(BsError::new(
+            "T-214",
+            format!("expected a sequence, found {}", other.type_name()),
+        )),
+    }
+}
+
+fn list_value(items: Vec<Value>) -> Value {
+    Value::List(Rc::new(RefCell::new(items)))
+}
+
+fn struct_value(name: &str, fields: Vec<(&str, Value)>) -> Value {
+    Value::Struct {
+        name: name.to_string(),
+        fields: Rc::new(RefCell::new(
+            fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        )),
+    }
+}
+
+fn ok_value(v: Value) -> Value {
+    Value::Result(Ok(Box::new(v)))
+}
+
+fn err_value(message: impl Into<String>) -> Value {
+    Value::Result(Err(Box::new(Value::Str(message.into()))))
+}
+
+/// A quantity value expressed in the given unit. Scalars pass through.
+fn in_unit(v: &Value, unit: &Unit) -> BsResult<f64> {
+    match v {
+        Value::Quantity { val, unit: u } => {
+            if !u.compatible_with(unit) {
+                return Err(BsError::new(
+                    "T-214",
+                    format!("unit mismatch: expected '{}', found '{}'", unit, u),
+                ));
+            }
+            Ok(*val * (u.scale / unit.scale))
+        }
+        other => number(other),
+    }
+}
+
+/// Sum a sequence, preserving its dimension and display unit.
+fn sum_values(items: &[Value], function: &str) -> BsResult<Value> {
+    if items.is_empty() {
+        return Ok(Value::Int(0));
+    }
+    let mut unit: Option<Unit> = match &items[0] {
+        Value::Quantity { unit, .. } => Some(unit.clone()),
+        _ => None,
+    };
+    let mut total = 0.0;
+    for v in items {
+        if let Some(u) = &unit {
+            if !matches!(v, Value::Quantity { .. }) {
+                unit = None;
+                total = number(&items[0])?;
+                total += number(v)?;
+                continue;
+            }
+            total += in_unit(v, u)?;
+        } else {
+            if let Value::Quantity { unit: u, .. } = v {
+                // Mixed scalar/quantity: adopt the quantity's unit.
+                unit = Some(u.clone());
+                total = in_unit(&items[0], u)? + in_unit(v, u)?;
+            } else {
+                total += number(v)?;
+            }
+        }
+    }
+    let _ = function;
+    match unit {
+        Some(u) if !u.is_dimensionless() => Ok(Value::Quantity { val: total, unit: u }),
+        _ => Ok(Value::Float(total)),
     }
 }
 
@@ -124,7 +259,12 @@ pub fn install_prelude(env: &Rc<RefCell<Env>>) {
             let (start, end) = match args.as_slice() {
                 [Value::Int(e)] => (0, *e),
                 [Value::Int(s), Value::Int(e)] => (*s, *e),
-                _ => return Err(BsError::new("R-101", "range() expects (end) or (start, end)")),
+                _ => {
+                    return Err(BsError::new(
+                        "R-101",
+                        "range() expects (end) or (start, end)",
+                    ))
+                }
             };
             Ok(Value::List(Rc::new(RefCell::new(
                 (start..end).map(Value::Int).collect(),
@@ -181,11 +321,11 @@ pub fn install_prelude(env: &Rc<RefCell<Env>>) {
                 Value::Int(i) => Ok(Value::Float(*i as f64)),
                 Value::Float(f) => Ok(Value::Float(*f)),
                 Value::Quantity { val, .. } => Ok(Value::Float(*val)),
-                Value::Str(s) => s
-                    .trim()
-                    .parse::<f64>()
-                    .map(Value::Float)
-                    .map_err(|_| BsError::new("R-102", format!("cannot parse '{}' as float", s))),
+                Value::Str(s) => {
+                    s.trim().parse::<f64>().map(Value::Float).map_err(|_| {
+                        BsError::new("R-102", format!("cannot parse '{}' as float", s))
+                    })
+                }
                 other => Err(BsError::new(
                     "T-214",
                     format!("cannot convert {} to float", other.type_name()),
@@ -624,7 +764,12 @@ fn build_process_module() -> Value {
         native("Process.run", &["Process"], |args, _| {
             let cmd = match args.first() {
                 Some(Value::Str(c)) => c,
-                _ => return Err(BsError::new("R-101", "Process.run(cmd, [args]) expects command")),
+                _ => {
+                    return Err(BsError::new(
+                        "R-101",
+                        "Process.run(cmd, [args]) expects command",
+                    ))
+                }
             };
             let mut command = std::process::Command::new(cmd);
             if let Some(Value::List(arg_list)) = args.get(1) {
@@ -750,7 +895,10 @@ fn build_random_module() -> Value {
         "range".into(),
         native("Random.range", &["Random"], move |args, _| {
             if args.len() < 2 {
-                return Err(BsError::new("R-101", "Random.range(min, max) expects 2 args"));
+                return Err(BsError::new(
+                    "R-101",
+                    "Random.range(min, max) expects 2 args",
+                ));
             }
             let mut x = *s3.borrow();
             x ^= x << 13;
@@ -763,10 +911,7 @@ fn build_random_module() -> Value {
                     let span = (b - a).max(1);
                     Ok(Value::Int(a + ((t * (span as f64)) as i64).min(span - 1)))
                 }
-                (
-                    Value::Quantity { val: v1, unit: u1 },
-                    Value::Quantity { val: v2, unit: u2 },
-                ) => {
+                (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
                     if !u1.compatible_with(u2) {
                         return Err(BsError::new("T-214", "dimension mismatch in Random.range"));
                     }
@@ -806,7 +951,10 @@ fn build_net_module() -> Value {
             m.insert(
                 "get".into(),
                 native("Net.deny.get", &[], |_, _| {
-                    Err(BsError::new("E-403", "CapabilityDenied: Net is denied by handler"))
+                    Err(BsError::new(
+                        "E-403",
+                        "CapabilityDenied: Net is denied by handler",
+                    ))
                 }),
             );
             Ok(Value::Module(Rc::new(m)))
@@ -849,7 +997,11 @@ fn build_audit_module() -> Value {
     m.insert(
         "append".into(),
         native("Audit.append", &["Audit"], |args, rt| {
-            let detail = args.iter().map(|a| a.display_str()).collect::<Vec<_>>().join(" ");
+            let detail = args
+                .iter()
+                .map(|a| a.display_str())
+                .collect::<Vec<_>>()
+                .join(" ");
             rt.audit_log.push(AuditRecord {
                 kind: "Audit.append".into(),
                 detail,
@@ -925,7 +1077,10 @@ fn build_identity_module() -> Value {
     m.insert(
         "new_did".into(),
         native("Identity.new_did", &["Identity"], |args, rt| {
-            let seed = args.first().map(|v| v.display_str()).unwrap_or_else(|| format!("{}", rt.next_cap_id()));
+            let seed = args
+                .first()
+                .map(|v| v.display_str())
+                .unwrap_or_else(|| format!("{}", rt.next_cap_id()));
             let digest = sha256_hex(seed.as_bytes());
             Ok(Value::Str(format!("did:bs:{}", &digest[..16])))
         }),
@@ -959,17 +1114,31 @@ fn build_math_module() -> Value {
     m.insert("pi".into(), Value::Float(std::f64::consts::PI));
     m.insert("e".into(), Value::Float(std::f64::consts::E));
     m.insert("tau".into(), Value::Float(std::f64::consts::TAU));
+    m.insert("phi".into(), Value::Float(1.618_033_988_749_894_f64));
+    m.insert("sqrt2".into(), Value::Float(std::f64::consts::SQRT_2));
 
+    // Unary functions. Angle-only functions reject non-angle quantities,
+    // `abs`/`sqrt` preserve dimensions, all others require a scalar.
     for (name, func) in [
         ("sin", f64::sin as fn(f64) -> f64),
         ("cos", f64::cos),
         ("tan", f64::tan),
+        ("asin", f64::asin),
+        ("acos", f64::acos),
+        ("atan", f64::atan),
+        ("sinh", f64::sinh),
+        ("cosh", f64::cosh),
+        ("tanh", f64::tanh),
         ("sqrt", f64::sqrt),
+        ("cbrt", f64::cbrt),
         ("abs", f64::abs),
         ("floor", f64::floor),
         ("ceil", f64::ceil),
         ("round", f64::round),
+        ("trunc", f64::trunc),
+        ("fract", f64::fract),
         ("ln", f64::ln),
+        ("log2", f64::log2),
         ("log10", f64::log10),
         ("exp", f64::exp),
     ] {
@@ -977,74 +1146,290 @@ fn build_math_module() -> Value {
         m.insert(
             name.into(),
             native(&fname, &[], move |args, _| {
-                let v = args
-                    .first()
-                    .ok_or_else(|| BsError::new("R-101", "math fn expects 1 arg"))?;
+                let v = arg_at(args, 0, &fname)?;
                 match v {
                     Value::Quantity { val, unit }
-                        if matches!(name, "sin" | "cos" | "tan") =>
+                        if matches!(name, "sin" | "cos" | "tan" | "asin" | "acos" | "atan") =>
                     {
-                        if unit.is_angle() {
-                            Ok(Value::Float(func(*val * unit.scale)))
-                        } else {
-                            Err(BsError::new(
+                        if !unit.is_angle() {
+                            return Err(BsError::new(
                                 "T-214",
-                                format!("{} requires angle unit (rad or deg)", name),
-                            ))
+                                format!("{} requires an angle unit (rad or deg)", name),
+                            ));
                         }
+                        Ok(Value::Float(func(*val * unit.scale)))
                     }
-                    Value::Quantity { val, unit } if name == "abs" => Ok(Value::Quantity {
-                        val: func(*val),
-                        unit: unit.clone(),
-                    }),
-                    Value::Quantity { val, unit } if name == "sqrt" => {
+                    Value::Quantity { val, unit } if matches!(name, "abs" | "floor" | "ceil" | "round" | "trunc") => {
+                        Ok(Value::Quantity { val: func(*val), unit: unit.clone() })
+                    }
+                    Value::Quantity { val, unit } if name == "sqrt" || name == "cbrt" => {
+                        let power = if name == "sqrt" { 2i8 } else { 3i8 };
                         let mut dims = unit.dims;
                         for d in &mut dims {
-                            *d /= 2;
+                            *d /= power;
                         }
-                        let mut new_u = unit.clone();
-                        new_u.dims = dims;
-                        new_u.label = crate::units::Unit::canonical_label(&dims, new_u.currency_tag.as_deref());
-                        new_u.scale = 1.0;
-                        let canonical = (*val * unit.scale).sqrt();
-                        if new_u.is_dimensionless() {
+                        let label = Unit::canonical_label(&dims, unit.currency_tag.as_deref());
+                        let mut result_u = unit.clone();
+                        result_u.dims = dims;
+                        result_u.label = label;
+                        result_u.scale = 1.0;
+                        let canonical = (*val * unit.scale).powf(1.0 / power as f64);
+                        if result_u.is_dimensionless() {
                             Ok(Value::Float(canonical))
                         } else {
-                            Ok(Value::Quantity {
-                                val: canonical,
-                                unit: new_u,
-                            })
+                            Ok(Value::Quantity { val: canonical, unit: result_u })
                         }
                     }
-                    other => Ok(Value::Float(func(other.as_f64()?))),
+                    other => Ok(Value::Float(func(number(other)?))),
                 }
             }),
         );
     }
+
+    for (name, f) in [
+        ("min", f64::min as fn(f64, f64) -> f64),
+        ("max", f64::max),
+        ("pow", f64::powf),
+        ("atan2", f64::atan2),
+        ("hypot", f64::hypot),
+    ] {
+        let fname = format!("Math.{}", name);
+        m.insert(
+            name.into(),
+            native(&fname, &[], move |args, _| {
+                let a = number(arg_at(args, 0, &fname)?)?;
+                let b = number(arg_at(args, 1, &fname)?)?;
+                Ok(Value::Float(f(a, b)))
+            }),
+        );
+    }
+
     m.insert(
-        "min".into(),
-        native("Math.min", &[], |args, _| {
-            if args.len() < 2 {
-                return Err(BsError::new("R-101", "Math.min expects 2 args"));
-            }
-            Ok(if args[0].as_f64()? <= args[1].as_f64()? {
-                args[0].clone()
-            } else {
-                args[1].clone()
-            })
+        "clamp".into(),
+        native("Math.clamp", &[], |args, _| {
+            let v = number(arg_at(args, 0, "Math.clamp")?)?;
+            let lo = number(arg_at(args, 1, "Math.clamp")?)?;
+            let hi = number(arg_at(args, 2, "Math.clamp")?)?;
+            Ok(Value::Float(v.max(lo).min(hi)))
+        }),
+    );
+
+    // Statistics. `sum`/`mean` keep the input dimension, so averaging a
+    // list of `m` yields `m`, never a bare number (§14 rule 3).
+    m.insert(
+        "sum".into(),
+        native("Math.sum", &[], |args, _| {
+            let items = elements(arg_at(args, 0, "Math.sum")?)?;
+            sum_values(&items, "Math.sum")
         }),
     );
     m.insert(
-        "max".into(),
-        native("Math.max", &[], |args, _| {
-            if args.len() < 2 {
-                return Err(BsError::new("R-101", "Math.max expects 2 args"));
+        "mean".into(),
+        native("Math.mean", &[], |args, _| {
+            let items = elements(arg_at(args, 0, "Math.mean")?)?;
+            if items.is_empty() {
+                return Err(BsError::new("R-101", "Math.mean of empty sequence"));
             }
-            Ok(if args[0].as_f64()? >= args[1].as_f64()? {
-                args[0].clone()
+            let total = sum_values(&items, "Math.mean")?;
+            let n = items.len() as f64;
+            match total {
+                Value::Quantity { val, unit } => Ok(Value::Quantity { val: val / n, unit }),
+                Value::Float(f) => Ok(Value::Float(f / n)),
+                Value::Int(i) => Ok(Value::Float(i as f64 / n)),
+                other => Ok(other),
+            }
+        }),
+    );
+    m.insert(
+        "median".into(),
+        native("Math.median", &[], |args, _| {
+            let mut items: Vec<f64> = elements(arg_at(args, 0, "Math.median")?)?
+                .iter()
+                .map(number)
+                .collect::<BsResult<_>>()?;
+            if items.is_empty() {
+                return Err(BsError::new("R-101", "Math.median of empty sequence"));
+            }
+            items.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mid = items.len() / 2;
+            let median = if items.len() % 2 == 0 {
+                (items[mid - 1] + items[mid]) / 2.0
             } else {
-                args[1].clone()
-            })
+                items[mid]
+            };
+            Ok(Value::Float(median))
+        }),
+    );
+    m.insert(
+        "variance".into(),
+        native("Math.variance", &[], |args, _| {
+            let items = elements(arg_at(args, 0, "Math.variance")?)?;
+            if items.len() < 2 {
+                return Err(BsError::new("R-101", "Math.variance needs >= 2 samples"));
+            }
+            let avg = number(&sum_values(&items, "Math.variance")?)? / items.len() as f64;
+            let mut squared = 0.0;
+            for v in &items {
+                let d = number(v)? - avg;
+                squared += d * d;
+            }
+            // Sample variance (n-1), matching statistics convention.
+            Ok(Value::Float(squared / (items.len() - 1) as f64))
+        }),
+    );
+    m.insert(
+        "stddev".into(),
+        native("Math.stddev", &[], |args, _| {
+            let variance = number(arg_at(args, 0, "Math.stddev")?)?;
+            Ok(Value::Float(variance.sqrt()))
+        }),
+    );
+
+    // Linear algebra over lists/vectors.
+    m.insert(
+        "dot".into(),
+        native("Math.dot", &[], |args, _| {
+            let a = elements(arg_at(args, 0, "Math.dot")?)?;
+            let b = elements(arg_at(args, 1, "Math.dot")?)?;
+            if a.len() != b.len() {
+                return Err(BsError::new("T-214", "Math.dot: vector arity mismatch"));
+            }
+            let mut result: Option<Value> = None;
+            for (x, y) in a.iter().zip(b.iter()) {
+                let p = match (x, y) {
+                    (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
+                        let prod = u1.mul(u2)?;
+                        Value::Quantity { val: v1 * u1.scale * v2 * u2.scale, unit: prod }
+                    }
+                    _ => Value::Float(number(x)? * number(y)?),
+                };
+                result = Some(match result {
+                    None => p,
+                    Some(acc) => match (acc, p) {
+                        (Value::Quantity { val: a1, unit: u1 }, Value::Quantity { val: a2, unit: u2 }) => {
+                            Value::Quantity { val: a1 + in_unit(&Value::Quantity { val: a2, unit: u2 }, &u1)?, unit: u1 }
+                        }
+                        (a, b) => Value::Float(number(&a)? + number(&b)?),
+                    },
+                });
+            }
+            Ok(result.unwrap_or(Value::Float(0.0)))
+        }),
+    );
+    m.insert(
+        "cross".into(),
+        native("Math.cross", &[], |args, _| {
+            let a = elements(arg_at(args, 0, "Math.cross")?)?;
+            let b = elements(arg_at(args, 1, "Math.cross")?)?;
+            if a.len() != 3 || b.len() != 3 {
+                return Err(BsError::new("T-214", "Math.cross expects two 3-vectors"));
+            }
+            let (a1, a2, a3) = (number(&a[0])?, number(&a[1])?, number(&a[2])?);
+            let (b1, b2, b3) = (number(&b[0])?, number(&b[1])?, number(&b[2])?);
+            Ok(list_value(vec![
+                Value::Float(a2 * b3 - a3 * b2),
+                Value::Float(a3 * b1 - a1 * b3),
+                Value::Float(a1 * b2 - a2 * b1),
+            ]))
+        }),
+    );
+    m.insert(
+        "norm".into(),
+        native("Math.norm", &[], |args, _| {
+            let a = elements(arg_at(args, 0, "Math.norm")?)?;
+            let sum: f64 = a.iter().map(number).collect::<BsResult<Vec<_>>>()?
+                .into_iter().map(|x| x * x).sum();
+            Ok(Value::Float(sum.sqrt()))
+        }),
+    );
+    m.insert(
+        "distance".into(),
+        native("Math.distance", &[], |args, _| {
+            let a = elements(arg_at(args, 0, "Math.distance")?)?;
+            let b = elements(arg_at(args, 1, "Math.distance")?)?;
+            if a.len() != b.len() {
+                return Err(BsError::new("T-214", "Math.distance: arity mismatch"));
+            }
+            let mut acc = 0.0;
+            for (x, y) in a.iter().zip(b.iter()) {
+                let d = match (x, y) {
+                    (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
+                        let b1 = v1 * u1.scale;
+                        let b2 = v2 * u2.scale;
+                        b1 - b2
+                    }
+                    _ => number(x)? - number(y)?,
+                };
+                acc += d * d;
+            }
+            Ok(Value::Float(acc.sqrt()))
+        }),
+    );
+    m.insert(
+        "transpose".into(),
+        native("Math.transpose", &[], |args, _| {
+            let rows = elements(arg_at(args, 0, "Math.transpose")?)?;
+            let mut matrix = Vec::new();
+            for row in &rows {
+                matrix.push(elements(row)?);
+            }
+            if matrix.is_empty() {
+                return Ok(list_value(Vec::new()));
+            }
+            let cols = matrix[0].len();
+            if matrix.iter().any(|r| r.len() != cols) {
+                return Err(BsError::new("T-214", "Math.transpose: ragged matrix"));
+            }
+            let out = (0..cols)
+                .map(|c| list_value(matrix.iter().map(|r| r[c].clone()).collect()))
+                .collect();
+            Ok(list_value(out))
+        }),
+    );
+    m.insert(
+        "mat_mul".into(),
+        native("Math.mat_mul", &[], |args, _| {
+            let a = elements(arg_at(args, 0, "Math.mat_mul")?)?;
+            let b = elements(arg_at(args, 1, "Math.mat_mul")?)?;
+            let mut left = Vec::new();
+            for row in &a { left.push(elements(row)?); }
+            let mut right = Vec::new();
+            for row in &b { right.push(elements(row)?); }
+            if left.is_empty() || right.is_empty() || right[0].len() != left.len() {
+                return Err(BsError::new("T-214", "Math.mat_mul: shape mismatch"));
+            }
+            let cols = right[0].len();
+            let mut out = Vec::new();
+            for row in &left {
+                let mut result_row = Vec::new();
+                for c in 0..cols {
+                    let mut total = 0.0;
+                    for (k, x) in row.iter().enumerate() {
+                        total += number(x)? * number(&right[k][c])?;
+                    }
+                    result_row.push(Value::Float(total));
+                }
+                out.push(list_value(result_row));
+            }
+            Ok(list_value(out))
+        }),
+    );
+
+    // Fixed-point helpers make decimal precision explicit (§3.1).
+    m.insert(
+        "fixed".into(),
+        native("Math.fixed", &[], |args, _| {
+            let places = int_at(args, 1, "Math.fixed").unwrap_or(3).max(0) as u32;
+            let scale = 10i64.pow(places);
+            Ok(Value::Int((number(arg_at(args, 0, "Math.fixed")?)? * scale as f64).round() as i64))
+        }),
+    );
+    m.insert(
+        "unfixed".into(),
+        native("Math.unfixed", &[], |args, _| {
+            let places = int_at(args, 1, "Math.unfixed").unwrap_or(3).max(0) as u32;
+            let scale = 10f64.powi(places as i32);
+            Ok(Value::Float(int_at(args, 0, "Math.unfixed")? as f64 / scale))
         }),
     );
     Value::Module(Rc::new(m))
@@ -1209,7 +1594,10 @@ fn build_collation_module() -> Value {
         "codepoint".into(),
         native("Collation.codepoint", &[], |args, _| {
             if args.len() < 2 {
-                return Err(BsError::new("R-101", "Collation.codepoint(a, b) expects 2 strings"));
+                return Err(BsError::new(
+                    "R-101",
+                    "Collation.codepoint(a, b) expects 2 strings",
+                ));
             }
             let ord = args[0].display_str().cmp(&args[1].display_str());
             Ok(Value::Int(match ord {

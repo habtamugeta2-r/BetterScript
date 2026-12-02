@@ -1,0 +1,79 @@
+# Static checker — implementation status (this pass)
+
+This pass closes the highest-impact gaps between the checker and
+`LANGUAGE-REFERENCE.md`. All 46 tests pass (`cargo test --release`),
+including the 13 new tests in `tests/checker_completeness_tests.rs`.
+
+## What changed
+
+### `src/checker/types.rs`
+- `check_assignable` is now a real structural compatibility gate. It checks
+  primitives, integer widening (§3.1), float conversions (`T-271`), quantities,
+  vectors, lists, maps, options, results, tuples, borrows, nominal types and
+  function types. Previously almost every pair fell through a no-op arm.
+- Function types participate in **effect-row subtyping**: a callee with
+  `uses { Random }` is assignable to `uses { Random, Net }`, not the reverse.
+- Call sites check **arity and parameter types** against the declared signature.
+- Field, index and several method results are now inferred from struct and
+  collection metadata instead of always returning `Ty::Unknown`.
+- `while` conditions and `match` guards must be boolean (`T-214`).
+- Undefined identifiers are reported (`N-201`). Imported bindings, struct /
+  enum / relation / catalogue / session names and prelude globals are known.
+- All `@derive` rules from §3.2 are enforced: `Hash` (`O-313`),
+  `Serialize`/`Deserialize` (`O-314`), `Default` (`O-315`), `Ord` (`O-311`),
+  and unknown derive names (`O-316`), in addition to the pre-existing `Eq`,
+  `Ord` and `Debug` rules. `Debug` and `Secret` detection now looks through
+  containers.
+
+### `src/checker/authority.rs`
+- The **closed capability vocabulary** (16 nominal capabilities, §7.1) is
+  validated in `uses` rows (`E-405`). Implementation-provided namespaces
+  (`Console`, `Fs`, `Env`, …) are accepted as a compatibility extension.
+- Flow labels now propagate through fields, indexes, lists, maps, tuples,
+  struct literals, assignments, `?`, ranges, closures, `if let`, `match`,
+  `start`/`await` and `panic` instead of defaulting to trusted-public.
+- `declassify` without `why:` is rejected (`C-511`).
+- `attest` targets must be an integrity label (`Validated`/`Trusted`, `F-504`).
+- `state` declarations participate in integrity checks (`F-503`).
+
+### `src/checker/refinement.rs`
+- Validator `cost:` bounds are **verified** against a static step count
+  (`T-617`). `len`/`size`/`log2` sizes resolve through the product's
+  `limits:` section, which is no longer dead state. Validators without a
+  bound now produce a `T-617` warning.
+- `T-472` reports a **minimal inconsistent cycle** reconstructed from the
+  Bellman-Ford predecessor links, as the module documentation promised.
+
+### `src/checker/ownership.rs`
+- `active_mut_tables` is no longer dead: overlapping `get_mut` paths are
+  detected anywhere in one statement's expression tree (`O-320`).
+- Shared/exclusive **borrow conflicts** are tracked (`O-320`): `&x` and
+  `&mut x` cannot both be live in the same expression.
+
+### `tests/checker_completeness_tests.rs`
+13 regression tests covering all of the above, plus a guard that the
+existing `spatial_studio` example still checks cleanly.
+
+## New diagnostic codes
+
+| Code | Meaning |
+| :--- | :--- |
+| `E-405` | unknown capability in a `uses` row |
+| `C-511` | `declassify` missing `why:` |
+| `O-313` / `O-314` / `O-315` | `Hash` / `Serialize` / `Default` derive violations |
+| `O-316` | unknown derived operation (warning) |
+
+`T-214`, `T-217`-style structural mismatches, `T-271`, `N-201`, `T-617`,
+`F-501`, `F-503`, `F-504`, `O-320` and `T-472` now cover considerably more
+programs than before.
+
+## What is still not implemented
+
+This is still a specification-driven implementation, not a conformance
+certificate. Remaining gaps include rational unit exponents
+(`m^(1/2)`), fixed-point/decimal types, typestate (`@state`), most of the
+48 attributes, validator generation from failed refinements, typestate
+transitions, endpoint projection for sessions, derived-operation checks for
+`Display` beyond shape, runtime `handle` narrowing of capability tokens,
+and several accessibility codes. The Rust checker remains a partial but now
+much more substantive implementation of the reference.

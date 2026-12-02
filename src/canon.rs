@@ -241,7 +241,13 @@ pub fn compute_contract_fingerprints(prog: &Program) -> Vec<ContractFingerprint>
                     let def_c = if f.default.is_some() { "default" } else { "-" };
                     sorted_fields.insert(
                         f.name.clone(),
-                        format!("{}:{}:{}:{}", f.name, presence, def_c, canonical_type(&f.ty)),
+                        format!(
+                            "{}:{}:{}:{}",
+                            f.name,
+                            presence,
+                            def_c,
+                            canonical_type(&f.ty)
+                        ),
                     );
                 }
                 let body: Vec<String> = sorted_fields.into_values().collect();
@@ -261,7 +267,8 @@ pub fn compute_contract_fingerprints(prog: &Program) -> Vec<ContractFingerprint>
                     if v.fields.is_empty() {
                         sorted_vars.insert(v.name.clone(), v.name.clone());
                     } else {
-                        let fs: Vec<String> = v.fields.iter().map(|(_, t)| canonical_type(t)).collect();
+                        let fs: Vec<String> =
+                            v.fields.iter().map(|(_, t)| canonical_type(t)).collect();
                         sorted_vars.insert(v.name.clone(), format!("{}({})", v.name, fs.join(",")));
                     }
                 }
@@ -275,7 +282,12 @@ pub fn compute_contract_fingerprints(prog: &Program) -> Vec<ContractFingerprint>
                     sha256: hash,
                 });
             }
-            ItemKind::TypeAlias { name, ty, where_pred, .. } => {
+            ItemKind::TypeAlias {
+                name,
+                ty,
+                where_pred,
+                ..
+            } => {
                 let pred = if where_pred.is_some() { ";refined" } else { "" };
                 let canon = format!("type({};{}{})", name, canonical_type(ty), pred);
                 let hash = sha256_hex(canon.as_bytes());

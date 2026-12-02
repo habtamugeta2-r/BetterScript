@@ -79,7 +79,9 @@ fn name(c: Color) -> str:
 "#;
     let res = check_source(src, None).unwrap();
     let e = res.diagnostics.errors();
-    assert!(e.iter().any(|d| d.code == "T-260" && d.message.contains("Color.Blue")));
+    assert!(e
+        .iter()
+        .any(|d| d.code == "T-260" && d.message.contains("Color.Blue")));
 
     let opt_def = r#"
 fn f(x: Option<i64>) -> i64:
@@ -235,7 +237,10 @@ let n3 = items.len
 (n1, n2, n3)
 "#;
     let v = run_source(hist_src, None, vec![]).unwrap();
-    assert_eq!(v, Value::Tuple(vec![Value::Int(2), Value::Int(1), Value::Int(2)]));
+    assert_eq!(
+        v,
+        Value::Tuple(vec![Value::Int(2), Value::Int(1), Value::Int(2)])
+    );
 }
 
 #[test]
@@ -262,7 +267,11 @@ fn test_web_build_from_spatial_studio() {
     let src = std::fs::read_to_string("examples/spatial_studio.bs").unwrap();
     let prog = Parser::parse_source(&src).unwrap();
     let res = check_program(&prog);
-    assert!(!res.diagnostics.has_errors(), "unexpected errors: {:?}", res.diagnostics.errors());
+    assert!(
+        !res.diagnostics.has_errors(),
+        "unexpected errors: {:?}",
+        res.diagnostics.errors()
+    );
 
     let out_dir = std::env::temp_dir().join("bs_test_build_spatial");
     let _ = std::fs::remove_dir_all(&out_dir);
@@ -311,6 +320,69 @@ fn test_all_examples_execute_cleanly() {
             );
         }
     }
+}
+
+#[test]
+fn test_named_import_respects_exports_and_reports_missing_member() {
+    let dir = std::env::temp_dir().join(format!("bs_import_exports_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("math.bs"),
+        "export fn add(a: i64, b: i64) -> i64:\n    a + b\n\nfn hidden() -> i64:\n    99\n",
+    )
+    .unwrap();
+
+    let main = dir.join("main.bs");
+    let src = "import { add } from \"./math\"\nadd(2, 3)\n";
+    let result = run_source(src, Some(&main), vec![]);
+    assert_eq!(result.unwrap(), Value::Int(5));
+
+    let missing = "import { hidden } from \"./math\"\nhidden()\n";
+    let err = run_source(missing, Some(&main), vec![]).unwrap_err();
+    assert_eq!(err.code, "N-201");
+    assert!(err.message.contains("has no export"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_circular_import_is_rejected() {
+    let dir = std::env::temp_dir().join(format!("bs_import_cycle_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.bs"), "import { b } from \"./b\"\n").unwrap();
+    std::fs::write(dir.join("b.bs"), "import { a } from \"./a\"\n").unwrap();
+
+    let main = dir.join("a.bs");
+    let err = run_source("import { b } from \"./b\"\n", Some(&main), vec![]).unwrap_err();
+    assert_eq!(err.code, "N-202");
+    assert!(err.message.contains("circular module import"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_duplicate_import_bindings_are_diagnostics() {
+    let src = "import { a as value } from \"./one\"\nimport { b as value } from \"./two\"\n";
+    let res = check_source(src, None).unwrap();
+    assert!(res
+        .diagnostics
+        .errors()
+        .iter()
+        .any(|d| d.code == "N-202" && d.message.contains("value")));
+}
+
+#[test]
+fn test_validator_purity_rejects_mutation_and_test_suite_checks_source() {
+    // The validator source must start at column 0 — leading indent confuses the layout parser.
+    let src = "validator Text.check(x: str) -> bool cost: <= 1000 * len(x):\n    let mut changed = false\n    changed = true\n    changed\n";
+    let res = check_source(src, None).unwrap();
+    assert!(res.diagnostics.errors().iter().any(|d| d.code == "E-404"));
+
+    let bad_test = "test \"unit mismatch\":\n    let bad = 5m + 45deg\n";
+    let err = run_tests_in_source(bad_test, None).unwrap_err();
+    assert_eq!(err.code, "T-214");
 }
 
 #[test]

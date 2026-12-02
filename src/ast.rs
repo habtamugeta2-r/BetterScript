@@ -208,7 +208,10 @@ pub enum TypeExpr {
     Tuple(Vec<TypeExpr>),
     Optional(Box<TypeExpr>),
     Streamed(Box<TypeExpr>),
-    Borrow { mutable: bool, inner: Box<TypeExpr> },
+    Borrow {
+        mutable: bool,
+        inner: Box<TypeExpr>,
+    },
     Fn {
         params: Vec<TypeExpr>,
         ret: Option<Box<TypeExpr>>,

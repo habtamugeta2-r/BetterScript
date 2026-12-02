@@ -40,7 +40,8 @@ pub fn run_source(src: &str, file: Option<&Path>, args: Vec<String>) -> BsResult
     }
     let mut rt = Runtime::new(dir);
     rt.script_args = args;
-    rt.eval_program(&prog, true).map_err(|e| maybe_file(e, file))
+    rt.eval_program(&prog, true)
+        .map_err(|e| maybe_file(e, file))
 }
 
 pub fn run_source_sandboxed(src: &str, caps: HashSet<String>) -> BsResult<(Value, String)> {
@@ -63,6 +64,10 @@ pub fn run_tests_in_source(src: &str, file: Option<&Path>) -> BsResult<Vec<TestR
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
     let prog = Parser::parse_source(src).map_err(|e| maybe_file(e, file))?;
+    let check = check_program(&prog);
+    if let Some(first_err) = check.diagnostics.errors().first() {
+        return Err(maybe_file((*first_err).clone(), file));
+    }
     let mut rt = Runtime::new(dir);
     rt.run_tests(&prog).map_err(|e| maybe_file(e, file))
 }

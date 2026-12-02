@@ -22,8 +22,10 @@ impl Parser {
         let expr = p.parse_expr()?;
         p.skip_newlines();
         if !p.at(&TokenKind::Eof) {
-            return Err(BsError::new("P-103", "unexpected trailing tokens in expression")
-                .with_span(p.current_span()));
+            return Err(
+                BsError::new("P-103", "unexpected trailing tokens in expression")
+                    .with_span(p.current_span()),
+            );
         }
         Ok(expr)
     }
@@ -79,8 +81,10 @@ impl Parser {
         if self.peek() == kind {
             Ok(self.advance())
         } else {
-            Err(BsError::new("P-103", format!("{}, found {:?}", msg, self.peek()))
-                .with_span(self.current_span()))
+            Err(
+                BsError::new("P-103", format!("{}, found {:?}", msg, self.peek()))
+                    .with_span(self.current_span()),
+            )
         }
     }
 
@@ -91,32 +95,94 @@ impl Parser {
                 Ok(s)
             }
             // Contextual keywords valid as field/property/param/method names
-            TokenKind::TypeKw => { self.advance(); Ok("type".into()) }
-            TokenKind::UnitKw => { self.advance(); Ok("unit".into()) }
-            TokenKind::From => { self.advance(); Ok("from".into()) }
-            TokenKind::Default => { self.advance(); Ok("default".into()) }
-            TokenKind::Open => { self.advance(); Ok("open".into()) }
-            TokenKind::On => { self.advance(); Ok("on".into()) }
-            TokenKind::Key => { self.advance(); Ok("key".into()) }
-            TokenKind::At => { self.advance(); Ok("at".into()) }
-            TokenKind::Style => { self.advance(); Ok("style".into()) }
-            TokenKind::Logic => { self.advance(); Ok("logic".into()) }
-            TokenKind::View => { self.advance(); Ok("view".into()) }
-            TokenKind::State => { self.advance(); Ok("state".into()) }
-            TokenKind::Store => { self.advance(); Ok("store".into()) }
-            TokenKind::Route => { self.advance(); Ok("route".into()) }
-            TokenKind::Cost => { self.advance(); Ok("cost".into()) }
-            TokenKind::Remove => { self.advance(); Ok("remove".into()) }
-            TokenKind::Invariant => { self.advance(); Ok("invariant".into()) }
-            TokenKind::Choice => { self.advance(); Ok("choice".into()) }
-            TokenKind::Plural => { self.advance(); Ok("plural".into()) }
-            TokenKind::Use => { self.advance(); Ok("use".into()) }
-            TokenKind::Start => { self.advance(); Ok("start".into()) }
-            other => Err(BsError::new(
-                "P-103",
-                format!("expected identifier, found {:?}", other),
-            )
-            .with_span(self.current_span())),
+            TokenKind::TypeKw => {
+                self.advance();
+                Ok("type".into())
+            }
+            TokenKind::UnitKw => {
+                self.advance();
+                Ok("unit".into())
+            }
+            TokenKind::From => {
+                self.advance();
+                Ok("from".into())
+            }
+            TokenKind::Default => {
+                self.advance();
+                Ok("default".into())
+            }
+            TokenKind::Open => {
+                self.advance();
+                Ok("open".into())
+            }
+            TokenKind::On => {
+                self.advance();
+                Ok("on".into())
+            }
+            TokenKind::Key => {
+                self.advance();
+                Ok("key".into())
+            }
+            TokenKind::At => {
+                self.advance();
+                Ok("at".into())
+            }
+            TokenKind::Style => {
+                self.advance();
+                Ok("style".into())
+            }
+            TokenKind::Logic => {
+                self.advance();
+                Ok("logic".into())
+            }
+            TokenKind::View => {
+                self.advance();
+                Ok("view".into())
+            }
+            TokenKind::State => {
+                self.advance();
+                Ok("state".into())
+            }
+            TokenKind::Store => {
+                self.advance();
+                Ok("store".into())
+            }
+            TokenKind::Route => {
+                self.advance();
+                Ok("route".into())
+            }
+            TokenKind::Cost => {
+                self.advance();
+                Ok("cost".into())
+            }
+            TokenKind::Remove => {
+                self.advance();
+                Ok("remove".into())
+            }
+            TokenKind::Invariant => {
+                self.advance();
+                Ok("invariant".into())
+            }
+            TokenKind::Choice => {
+                self.advance();
+                Ok("choice".into())
+            }
+            TokenKind::Plural => {
+                self.advance();
+                Ok("plural".into())
+            }
+            TokenKind::Use => {
+                self.advance();
+                Ok("use".into())
+            }
+            TokenKind::Start => {
+                self.advance();
+                Ok("start".into())
+            }
+            other => Err(
+                BsError::new("P-103", format!("expected identifier, found {:?}", other))
+                    .with_span(self.current_span()),
+            ),
         }
     }
 
@@ -220,7 +286,11 @@ impl Parser {
                 } else {
                     None
                 };
-                list.push(ImportItem { name, alias, is_type });
+                list.push(ImportItem {
+                    name,
+                    alias,
+                    is_type,
+                });
                 if self.at(&TokenKind::Comma) {
                     self.advance();
                 } else {
@@ -340,7 +410,10 @@ impl Parser {
                     let key = self.expect_ident_any()?;
                     self.advance();
                     let value = self.parse_expr()?;
-                    args.push(AttrArg { key: Some(key), value });
+                    args.push(AttrArg {
+                        key: Some(key),
+                        value,
+                    });
                 } else {
                     let value = self.parse_expr()?;
                     args.push(AttrArg { key: None, value });
@@ -358,7 +431,10 @@ impl Parser {
                 let key = self.expect_ident_any()?;
                 self.expect(&TokenKind::Colon, "expected ':' in attribute block")?;
                 let value = self.parse_expr()?;
-                args.push(AttrArg { key: Some(key), value });
+                args.push(AttrArg {
+                    key: Some(key),
+                    value,
+                });
                 if self.at(&TokenKind::Comma) {
                     self.advance();
                 } else {
@@ -401,7 +477,12 @@ impl Parser {
         };
         self.expect(&TokenKind::Eq, "expected '=' in let declaration")?;
         let value = self.parse_expr()?;
-        Ok(ItemKind::Let { mutable, name, ty, value })
+        Ok(ItemKind::Let {
+            mutable,
+            name,
+            ty,
+            value,
+        })
     }
 
     fn parse_state_item(&mut self) -> BsResult<ItemKind> {
@@ -421,7 +502,12 @@ impl Parser {
         };
         self.expect(&TokenKind::Eq, "expected '=' in state declaration")?;
         let value = self.parse_expr()?;
-        Ok(ItemKind::State { name, ty, tier, value })
+        Ok(ItemKind::State {
+            name,
+            ty,
+            tier,
+            value,
+        })
     }
 
     fn parse_store_item(&mut self) -> BsResult<ItemKind> {
@@ -514,7 +600,11 @@ impl Parser {
 
     fn parse_effect_item(&mut self) -> BsResult<ItemKind> {
         let (deps, when_cond, body) = self.parse_effect_parts()?;
-        Ok(ItemKind::Effect { deps, when_cond, body })
+        Ok(ItemKind::Effect {
+            deps,
+            when_cond,
+            body,
+        })
     }
 
     fn parse_effect_parts(&mut self) -> BsResult<(Vec<String>, Option<Expr>, Block)> {
@@ -594,19 +684,31 @@ impl Parser {
             self.advance();
             let _ = self.parse_type_expr()?;
         }
+        // cost: can appear inline on the signature line OR as first item in indented body
         let mut cost_bound = None;
+        if self.at(&TokenKind::Cost) {
+            self.advance();
+            self.expect(&TokenKind::Colon, "expected ':' after cost")?;
+            if matches!(self.peek(), TokenKind::LtEq) {
+                self.advance();
+            }
+            cost_bound = Some(self.parse_expr()?);
+            if matches!(self.peek(), TokenKind::Ident(_)) {
+                self.advance();
+            }
+        }
         let saved = self.pos;
         self.skip_newlines();
         if self.at(&TokenKind::Indent) {
             self.advance();
-            if self.at(&TokenKind::Cost) {
+            // cost: may also appear as first item in indented body
+            if cost_bound.is_none() && self.at(&TokenKind::Cost) {
                 self.advance();
                 self.expect(&TokenKind::Colon, "expected ':' after cost")?;
                 if matches!(self.peek(), TokenKind::LtEq) {
                     self.advance();
                 }
                 cost_bound = Some(self.parse_expr()?);
-                // optional trailing unit like `steps`
                 if matches!(self.peek(), TokenKind::Ident(_)) {
                     self.advance();
                 }
@@ -691,7 +793,11 @@ impl Parser {
             self.skip_newlines();
         }
         self.expect(&TokenKind::Dedent, "expected end of struct block")?;
-        Ok(ItemKind::Struct { name, generics, fields })
+        Ok(ItemKind::Struct {
+            name,
+            generics,
+            fields,
+        })
     }
 
     fn parse_enum_item(&mut self) -> BsResult<ItemKind> {
@@ -737,7 +843,10 @@ impl Parser {
                 }
                 self.expect(&TokenKind::RParen, "expected ')' after variant fields")?;
             }
-            variants.push(VariantDecl { name: vname, fields });
+            variants.push(VariantDecl {
+                name: vname,
+                fields,
+            });
             self.skip_newlines();
         }
         self.expect(&TokenKind::Dedent, "expected end of enum block")?;
@@ -791,7 +900,10 @@ impl Parser {
             let default_body = if self.at(&TokenKind::Colon) {
                 let sp = self.current_span();
                 self.advance();
-                Some(Expr::new(ExprKind::Block(self.parse_block_or_inline()?), sp))
+                Some(Expr::new(
+                    ExprKind::Block(self.parse_block_or_inline()?),
+                    sp,
+                ))
             } else if self.at(&TokenKind::Eq) {
                 self.advance();
                 Some(self.parse_expr()?)
@@ -860,7 +972,11 @@ impl Parser {
                 mattrs.push(self.parse_attr()?);
                 self.skip_newlines();
             }
-            let doc_opt = if mdoc.is_empty() { None } else { Some(mdoc.join("\n")) };
+            let doc_opt = if mdoc.is_empty() {
+                None
+            } else {
+                Some(mdoc.join("\n"))
+            };
             methods.push(self.parse_fn_decl_with_meta(mattrs, doc_opt)?);
             self.skip_newlines();
         }
@@ -872,7 +988,11 @@ impl Parser {
         })
     }
 
-    fn parse_fn_decl_with_meta(&mut self, attrs: Vec<Attribute>, doc: Option<String>) -> BsResult<FnDecl> {
+    fn parse_fn_decl_with_meta(
+        &mut self,
+        attrs: Vec<Attribute>,
+        doc: Option<String>,
+    ) -> BsResult<FnDecl> {
         let span = self.current_span();
         let is_async = if self.at(&TokenKind::Async) {
             self.advance();
@@ -899,7 +1019,9 @@ impl Parser {
             self.advance();
             self.parse_expr()?
         } else {
-            return Err(BsError::new("P-103", "expected ':' or '=' before function body").with_span(bspan));
+            return Err(
+                BsError::new("P-103", "expected ':' or '=' before function body").with_span(bspan),
+            );
         };
         Ok(FnDecl {
             is_async,
@@ -961,7 +1083,10 @@ impl Parser {
             } else {
                 return Err(BsError::new(
                     "P-103",
-                    format!("expected 'logic', 'view', or 'style' facet in component, found {:?}", self.peek()),
+                    format!(
+                        "expected 'logic', 'view', or 'style' facet in component, found {:?}",
+                        self.peek()
+                    ),
                 )
                 .with_span(self.current_span()));
             }
@@ -1069,7 +1194,11 @@ impl Parser {
         };
         self.expect(&TokenKind::Colon, "expected ':'")?;
         let nodes = self.parse_view_block()?;
-        Ok(ViewDef { name, params, nodes })
+        Ok(ViewDef {
+            name,
+            params,
+            nodes,
+        })
     }
 
     fn parse_view_block(&mut self) -> BsResult<Vec<ViewNode>> {
@@ -1346,10 +1475,15 @@ impl Parser {
                     while depth > 0 && !self.at(&TokenKind::Eof) {
                         let t = self.advance();
                         match t.kind {
-                            TokenKind::LParen => { depth += 1; buf.push('('); }
+                            TokenKind::LParen => {
+                                depth += 1;
+                                buf.push('(');
+                            }
                             TokenKind::RParen => {
                                 depth -= 1;
-                                if depth > 0 { buf.push(')'); }
+                                if depth > 0 {
+                                    buf.push(')');
+                                }
                             }
                             TokenKind::Comma if depth == 1 => {
                                 conds.push(buf.trim().to_string());
@@ -1373,7 +1507,9 @@ impl Parser {
                 let sub = self.parse_style_props_block()?;
                 items.push(StyleItem::When { cond, props: sub });
             } else if self.at(&TokenKind::Dot)
-                || (matches!(self.peek(), TokenKind::Ident(_)) && self.peek_n(1) == &TokenKind::Colon && matches!(self.peek_n(2), TokenKind::Newline))
+                || (matches!(self.peek(), TokenKind::Ident(_))
+                    && self.peek_n(1) == &TokenKind::Colon
+                    && matches!(self.peek_n(2), TokenKind::Newline))
             {
                 let sel = self.parse_style_selector_or_cond()?;
                 self.expect(&TokenKind::Colon, "expected ':' after selector")?;
@@ -1421,7 +1557,10 @@ impl Parser {
                 let pname = self.expect_ident_any()?;
                 self.expect(&TokenKind::Colon, "expected ':'")?;
                 let pval = self.parse_expr()?;
-                items.push(StyleItem::Prop { name: pname, value: pval });
+                items.push(StyleItem::Prop {
+                    name: pname,
+                    value: pval,
+                });
             }
             self.skip_newlines();
         }
@@ -1431,10 +1570,12 @@ impl Parser {
 
     fn parse_style_selector_or_cond(&mut self) -> BsResult<String> {
         let mut s = String::new();
-        while !matches!(self.peek(), TokenKind::Colon | TokenKind::Newline | TokenKind::Eof)
-            || (self.at(&TokenKind::Colon)
-                && matches!(self.peek_n(1), TokenKind::Ident(_))
-                && s.is_empty())
+        while !matches!(
+            self.peek(),
+            TokenKind::Colon | TokenKind::Newline | TokenKind::Eof
+        ) || (self.at(&TokenKind::Colon)
+            && matches!(self.peek_n(1), TokenKind::Ident(_))
+            && s.is_empty())
         {
             match self.advance().kind {
                 TokenKind::Dot => s.push('.'),
@@ -1685,7 +1826,11 @@ impl Parser {
                     self.skip_newlines();
                 }
                 self.expect(&TokenKind::Dedent, "expected dedent")?;
-                out.push(SessionStmt::Choice { at, branches, span: sp });
+                out.push(SessionStmt::Choice {
+                    at,
+                    branches,
+                    span: sp,
+                });
             } else if self.at(&TokenKind::Loop) {
                 self.advance();
                 self.expect(&TokenKind::Colon, "expected ':'")?;
@@ -1774,7 +1919,8 @@ impl Parser {
                 let path = self.expect_str_literal()?;
                 let kw = self.expect_ident_any()?;
                 if kw != "to" {
-                    return Err(BsError::new("P-103", "expected 'to' in route").with_span(self.current_span()));
+                    return Err(BsError::new("P-103", "expected 'to' in route")
+                        .with_span(self.current_span()));
                 }
                 let target = self.expect_upper_ident()?;
                 routes.push((path, target));
@@ -1817,7 +1963,11 @@ impl Parser {
             self.skip_newlines();
         }
         self.expect(&TokenKind::Dedent, "expected dedent")?;
-        Ok(ProductDef { name, sections, span })
+        Ok(ProductDef {
+            name,
+            sections,
+            span,
+        })
     }
 
     fn parse_catalogue_def(&mut self) -> BsResult<CatalogueDef> {
@@ -1927,7 +2077,10 @@ impl Parser {
                 "ops" => ops = self.parse_ident_bracket_list()?,
                 "attenuation" => attenuation = self.parse_ident_bracket_list()?,
                 "audit" => {
-                    while !matches!(self.peek(), TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof) {
+                    while !matches!(
+                        self.peek(),
+                        TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+                    ) {
                         audit.push(self.expect_ident_any()?);
                         if self.at(&TokenKind::Comma) {
                             self.advance();
@@ -1982,7 +2135,9 @@ impl Parser {
         let from_ver = format!("{:?}", self.advance().kind);
         let kw = self.expect_ident_any()?;
         if kw != "to" {
-            return Err(BsError::new("P-103", "expected 'to' in migrate").with_span(self.current_span()));
+            return Err(
+                BsError::new("P-103", "expected 'to' in migrate").with_span(self.current_span())
+            );
         }
         let to_ver = format!("{:?}", self.advance().kind);
         self.expect(&TokenKind::Colon, "expected ':'")?;
@@ -2192,7 +2347,10 @@ impl Parser {
             }
             TokenKind::Ident(_) | TokenKind::UpperIdent(_) => {
                 let mut name = self.expect_ident_any()?;
-                while matches!(self.peek(), TokenKind::Star | TokenKind::Slash | TokenKind::Caret) {
+                while matches!(
+                    self.peek(),
+                    TokenKind::Star | TokenKind::Slash | TokenKind::Caret
+                ) {
                     if self.at(&TokenKind::Caret) {
                         self.advance();
                         let neg = if self.at(&TokenKind::Minus) {
@@ -2224,7 +2382,8 @@ impl Parser {
                             if let TokenKind::IntLit(n, _) = self.advance().kind {
                                 g.push(TypeExpr::Named(n.to_string(), vec![]));
                             }
-                        } else if matches!(self.peek(), TokenKind::Ident(s) if s == "by" || s == "index" || s == "max") {
+                        } else if matches!(self.peek(), TokenKind::Ident(s) if s == "by" || s == "index" || s == "max")
+                        {
                             let _ = self.advance();
                             if self.at(&TokenKind::Colon) {
                                 self.advance();
@@ -2369,7 +2528,12 @@ impl Parser {
                 } else {
                     self.parse_expr()?
                 };
-                Ok(Stmt::Derived { name, ty, body, span })
+                Ok(Stmt::Derived {
+                    name,
+                    ty,
+                    body,
+                    span,
+                })
             }
             TokenKind::Effect => {
                 let (deps, when_cond, body) = self.parse_effect_parts()?;
@@ -2453,7 +2617,10 @@ impl Parser {
             }
             TokenKind::Ident(s) if s == "expect_validation_error" => {
                 self.advance();
-                self.expect(&TokenKind::Colon, "expected ':' after expect_validation_error")?;
+                self.expect(
+                    &TokenKind::Colon,
+                    "expected ':' after expect_validation_error",
+                )?;
                 let body = self.parse_block_or_inline()?;
                 Ok(Stmt::ExpectValidationError { body, span })
             }
@@ -2589,7 +2756,11 @@ impl Parser {
                         self.skip_newlines();
                     }
                     self.expect(&TokenKind::Dedent, "expected dedent")?;
-                    Ok(Stmt::HandleComponent { target, withs, span })
+                    Ok(Stmt::HandleComponent {
+                        target,
+                        withs,
+                        span,
+                    })
                 }
             }
             TokenKind::Ident(_) if self.peek_n(1) == &TokenKind::Colon => {
@@ -3018,8 +3189,13 @@ impl Parser {
     }
 
     fn looks_like_turbofish(&self) -> bool {
-        matches!(self.peek_n(1), TokenKind::UpperIdent(_) | TokenKind::Ident(_))
-            && matches!(self.peek_n(2), TokenKind::Gt | TokenKind::Comma | TokenKind::Lt)
+        matches!(
+            self.peek_n(1),
+            TokenKind::UpperIdent(_) | TokenKind::Ident(_)
+        ) && matches!(
+            self.peek_n(2),
+            TokenKind::Gt | TokenKind::Comma | TokenKind::Lt
+        )
     }
 
     fn skip_generic_args(&mut self) {
@@ -3320,11 +3496,10 @@ impl Parser {
                     span,
                 ))
             }
-            other => Err(BsError::new(
-                "P-103",
-                format!("expected expression, found {:?}", other),
-            )
-            .with_span(span)),
+            other => Err(
+                BsError::new("P-103", format!("expected expression, found {:?}", other))
+                    .with_span(span),
+            ),
         }
     }
 
@@ -3406,7 +3581,10 @@ impl Parser {
         if self.at(&TokenKind::Then) {
             self.advance();
             let then_branch = self.parse_expr()?;
-            self.expect(&TokenKind::Else, "expected 'else' in 'if ... then ... else'")?;
+            self.expect(
+                &TokenKind::Else,
+                "expected 'else' in 'if ... then ... else'",
+            )?;
             let else_branch = self.parse_expr()?;
             return Ok(Expr::new(
                 ExprKind::If {
@@ -3418,7 +3596,10 @@ impl Parser {
             ));
         }
 
-        self.expect(&TokenKind::Colon, "expected ':' or 'then' after if condition")?;
+        self.expect(
+            &TokenKind::Colon,
+            "expected ':' or 'then' after if condition",
+        )?;
         let then_block = self.parse_block_or_inline()?;
         let then_branch = Expr::new(ExprKind::Block(then_block), span);
         let else_branch = self.parse_optional_else()?;
@@ -3494,7 +3675,10 @@ impl Parser {
             } else {
                 return Err(BsError::new(
                     "P-103",
-                    format!("expected 'case' or 'default' in match, found {:?}", self.peek()),
+                    format!(
+                        "expected 'case' or 'default' in match, found {:?}",
+                        self.peek()
+                    ),
                 )
                 .with_span(arm_span));
             }
@@ -3542,7 +3726,10 @@ impl Parser {
                         span,
                     ))))
                 } else {
-                    Err(BsError::new("P-103", "expected literal after '-' in pattern").with_span(span))
+                    Err(
+                        BsError::new("P-103", "expected literal after '-' in pattern")
+                            .with_span(span),
+                    )
                 }
             }
             TokenKind::IntLit(v, u) => {
@@ -3563,15 +3750,24 @@ impl Parser {
             }
             TokenKind::FloatLit(v, u) => {
                 self.advance();
-                Ok(Pattern::Literal(Box::new(Expr::new(ExprKind::Float(v, u), span))))
+                Ok(Pattern::Literal(Box::new(Expr::new(
+                    ExprKind::Float(v, u),
+                    span,
+                ))))
             }
             TokenKind::BoolLit(b) => {
                 self.advance();
-                Ok(Pattern::Literal(Box::new(Expr::new(ExprKind::Bool(b), span))))
+                Ok(Pattern::Literal(Box::new(Expr::new(
+                    ExprKind::Bool(b),
+                    span,
+                ))))
             }
             TokenKind::CharLit(c) => {
                 self.advance();
-                Ok(Pattern::Literal(Box::new(Expr::new(ExprKind::Char(c), span))))
+                Ok(Pattern::Literal(Box::new(Expr::new(
+                    ExprKind::Char(c),
+                    span,
+                ))))
             }
             TokenKind::StrLit(parts) => {
                 self.advance();
@@ -3582,7 +3778,10 @@ impl Parser {
                         StringPart::Expr(e) => StrInterpPart::Literal(format!("{{{}}}", e)),
                     })
                     .collect();
-                Ok(Pattern::Literal(Box::new(Expr::new(ExprKind::Str(s), span))))
+                Ok(Pattern::Literal(Box::new(Expr::new(
+                    ExprKind::Str(s),
+                    span,
+                ))))
             }
             TokenKind::LParen => {
                 self.advance();
