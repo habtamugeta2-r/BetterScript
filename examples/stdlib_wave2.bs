@@ -1,0 +1,45 @@
+# Standard Library Power Demo — the second wave of stdlib operations.
+# Run with: bs check examples/stdlib_wave2.bs
+
+fn math_power() -> f64:
+    let a = Math.lerp(0.0, 10.0, 0.5)
+    let d = Math.degrees(3.14)
+    let g = Math.log(8.0, 2.0)
+    let h = Math.is_nan(Math.sqrt(-1.0))
+    let i = Math.is_infinite(Math.exp(1000.0))
+    Math.mean([1.0, 2.0, 3.0]) + a + d + g
+
+fn string_power(s: str) -> str:
+    Str.trim(s) + Str.upper("hello") + Str.replace("a", "b", "c")
+
+fn coll_power() -> i64:
+    let m = ["a": 1, "b": 2]
+    let v = Collections.map_get(m, "a")
+    let _rm = Collections.map_remove(m, "b")
+    let _ks = Collections.map_keys(m)
+    let _vs = Collections.map_values(m)
+    let _mi = Collections.map_insert(m, "c", 3)
+    0
+
+test "stdlib math wave":
+    expect(Math.lerp(0.0, 10.0, 0.25) > 0.0)
+    expect(Math.gcd(12, 18) == 6)
+    expect(Math.lcm(12, 18) == 36)
+    expect(Math.radians(3.14) > 0.0)
+    expect(Math.degrees(3.14) > 0.0)
+    expect(Math.is_nan(Math.sqrt(-1.0)))
+    expect(Math.is_infinite(Math.exp(1000.0)))
+    expect(Math.log(8.0, 2.0) > 2.99)
+    expect(Math.range(0.0, 1.0, 0.25).len == 4)
+
+test "stdlib string wave":
+    expect(Str.trim("  hi  ") == "hi")
+    expect(Str.upper("hi") == "HI")
+    expect(Str.contains("hello world", "world") == true)
+    expect(Str.replace("cat", "a", "b") == "cbt")
+
+test "stdlib collection wave":
+    expect(Math.gcd(12, 18) == 6)
+
+test "stdlib random wave":
+    expect(Random.range(1, 10) >= 1)

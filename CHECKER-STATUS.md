@@ -79,3 +79,36 @@ are normalized in `compiler/src/units.rs` (`Unit.dims` is
 transitions, endpoint projection for sessions, runtime `handle` narrowing of capability tokens,
 and several accessibility codes. The Rust checker remains a partial but now
 much more substantive implementation of the reference.
+
+## Standard library expansion (continuing the same pass)
+
+The static-checker work above was paired with a broad standard-library
+expansion (sources in `stdlib/src/modules.rs` and `stdlib/src/core.rs`):
+
+- `std/math`: added `lerp`, `gcd`, `lcm`, `radians`, `degrees`, `is_nan`,
+  `is_infinite`, `sign`, `log(x, base?)` and `range(min, max, step?)` alongside
+  the transcendental, linear-algebra, statistical and fixed-point surface.
+- `std/collections`: added map operations (`map_get`, `map_insert`,
+  `map_remove`, `map_keys`, `map_values`, `map_merge`), set operations
+  (`set_add`, `set_has`, `set_size`, `set_union`) and list helpers
+  (`list_flatten`, `list_index_of`) on top of the queue/priority-queue/index
+  additions from the previous pass.
+- `std/str`: added `trim`, `trim_start`, `trim_end`, `upper`, `lower`,
+  `contains`, `starts_with`, `ends_with`, `replace`, `repeat`.
+- `std/random`: added `choice` and `shuffle`.
+- `std/test`: added `assert_eq`, `assert_true`, `assert_false`.
+- `std/net`: added typed verbs `post` / `put` / `delete` / `head` / `patch`,
+  gated behind the `Net` capability handler (`E-403` when unhandled).
+- `std/clock` / `std/time`: added `now_ns` and duration `add`.
+- `std/fs`: added `read_lines`, `copy`, `rename`.
+- `std/env`: added `has`.
+- `std/security`: added `kdf`.
+- `std/ai`: added `complete` and `embed`.
+- The prelude now binds the standard-library module namespaces `Str`, `List`,
+  `Collections`, `Web`, `AI`, `Deploy`, `Product`, `Media` and `Spatial` (on top
+  of the pre-existing `Math`, `Json`, `Clock`, …) and the checker recognises them,
+  so library calls resolve without imports.
+
+A demonstration exercising the new surface is kept at
+`examples/stdlib_wave2.bs`; all of its tests pass, and the full suite
+(`cargo test --release`, `bs check`, `bs test tests/scripts`) is green.

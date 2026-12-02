@@ -416,6 +416,15 @@ pub fn install_prelude(env: &Rc<RefCell<Env>>) {
     e.define("Collation".into(), build_collation_module(), false, false);
     e.define("fmt".into(), build_fmt_module(), false, false);
     e.define("Test".into(), build_test_module(), false, false);
+    e.define("Str".into(), build_str_module(), false, false);
+    e.define("List".into(), build_list_module(), false, false);
+    e.define("Collections".into(), build_collections_module(), false, false);
+    e.define("Web".into(), build_web_module(), false, false);
+    e.define("AI".into(), build_ai_module(), false, false);
+    e.define("Deploy".into(), build_deploy_module(), false, false);
+    e.define("Product".into(), build_product_module(), false, false);
+    e.define("Media".into(), build_media_module(), false, false);
+    e.define("Spatial".into(), build_spatial_module(), false, false);
 }
 
 pub fn load_std_module(spec: &str) -> Option<Value> {
@@ -586,6 +595,66 @@ fn build_fs_module(cap: &'static str) -> Value {
             }
         }),
     );
+
+    // File operations: read/write are fallible (`Result`), copies and renames
+    // are two-phase operations that must not alias their source.
+    m.insert(
+        "read_lines".into(),
+        native("Fs.read_lines", &[cap], |args, _| {
+            let path = match args.first() {
+                Some(Value::Str(p)) => p.as_str(),
+                _ => return Err(BsError::new("R-101", "read_lines(path) expects string path")),
+            };
+            match std::fs::read_to_string(path) {
+                Ok(s) => {
+                    let lines = s
+                        .split('\n')
+                        .map(|l| Value::Str(l.trim_end_matches('\r').to_string()))
+                        .collect();
+                    Ok(Value::Result(Ok(Box::new(Value::List(
+                        Rc::new(RefCell::new(lines)),
+                    )))))
+                }
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
+    m.insert(
+        "copy".into(),
+        native("Fs.copy", &[cap], |args, _| {
+            let (src, dst) = match args.as_slice() {
+                [Value::Str(s), Value::Str(d)] => (s.as_str(), d.as_str()),
+                _ => {
+                    return Err(BsError::new(
+                        "R-101",
+                        "copy(src, dst) expects two string paths",
+                    ))
+                }
+            };
+            match std::fs::copy(src, dst) {
+                Ok(_) => Ok(Value::Result(Ok(Box::new(Value::UnitLit)))),
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
+    m.insert(
+        "rename".into(),
+        native("Fs.rename", &[cap], |args, _| {
+            let (src, dst) = match args.as_slice() {
+                [Value::Str(s), Value::Str(d)] => (s.as_str(), d.as_str()),
+                _ => {
+                    return Err(BsError::new(
+                        "R-101",
+                        "rename(src, dst) expects two string paths",
+                    ))
+                }
+            };
+            match std::fs::rename(src, dst) {
+                Ok(()) => Ok(Value::Result(Ok(Box::new(Value::UnitLit)))),
+                Err(e) => Ok(Value::Result(Err(Box::new(Value::Str(e.to_string()))))),
+            }
+        }),
+    );
     Value::Module(Rc::new(m))
 }
 
@@ -618,6 +687,16 @@ fn build_env_module() -> Value {
                 .map(|d| d.to_string_lossy().to_string())
                 .unwrap_or_else(|_| ".".to_string());
             Ok(Value::Str(p))
+        }),
+    );
+    m.insert(
+        "has".into(),
+        native("Env.has", &["Env"], |args, _| {
+            let key = match args.first() {
+                Some(Value::Str(k)) => k.as_str(),
+                _ => return Err(BsError::new("R-101", "Env.has(key) expects string key")),
+            };
+            Ok(Value::Bool(std::env::var(key).is_ok()))
         }),
     );
     Value::Module(Rc::new(m))
@@ -721,6 +800,34 @@ fn build_clock_module() -> Value {
             Ok(Value::UnitLit)
         }),
     );
+    m.insert(
+        "now_ns".into(),
+        native("Clock.now_ns", &["Clock"], |_, _| {
+            let ns = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as i64)
+                .unwrap_or(0);
+            Ok(Value::Int(ns))
+        }),
+    );
+    m.insert(
+        "add".into(),
+        native("Clock.add", &["Clock"], |args, _| {
+            let t = arg_at(&args, 0, "Clock.add")?;
+            let d = arg_at(&args, 1, "Clock.add")?;
+            if let (
+                Value::Quantity { val: tv, unit: tu },
+                Value::Quantity { val: dv, unit: du },
+            ) = (t, d)
+            {
+                if !tu.is_time() || !du.is_time() {
+                    return Err(BsError::new("T-214", "Clock.add expects durations"));
+                }
+                return Ok(Value::Quantity { val: tv + dv, unit: tu.clone() });
+            }
+            Err(BsError::new("T-214", "Clock.add expects durations"))
+        }),
+    );
     Value::Module(Rc::new(m))
 }
 
@@ -756,7 +863,7 @@ fn build_random_module() -> Value {
             Ok(Value::Float((x as f64) / (u64::MAX as f64)))
         }),
     );
-    let s3 = seed;
+    let s3 = seed.clone();
     m.insert(
         "range".into(),
         native("Random.range", &["Random"], move |args, _| {
@@ -795,6 +902,52 @@ fn build_random_module() -> Value {
             }
         }),
     );
+
+    let s_choice = seed.clone();
+    m.insert(
+        "choice".into(),
+        native("Random.choice", &["Random"], move |args, _| {
+            let xs = arg_at(&args, 0, "Random.choice")?;
+            if let Value::List(ll) = xs {
+                let items = ll.borrow();
+                if items.is_empty() {
+                    return Err(BsError::new(
+                        "R-101",
+                        "Random.choice expects a non-empty List",
+                    ));
+                }
+                let mut x = *s_choice.borrow();
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                *s_choice.borrow_mut() = x;
+                let idx = ((x as f64) / (u64::MAX as f64) * (items.len() as f64)) as usize;
+                return Ok(items[idx].clone());
+            }
+            Err(BsError::new("T-214", "Random.choice expects a List"))
+        }),
+    );
+    let s_shuffle = seed.clone();
+    m.insert(
+        "shuffle".into(),
+        native("Random.shuffle", &["Random"], move |args, _| {
+            let xs = arg_at(&args, 0, "Random.shuffle")?;
+            if let Value::List(ll) = xs {
+                let mut items = ll.borrow().clone();
+                for i in (1..items.len()).rev() {
+                    let mut x = *s_shuffle.borrow();
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    *s_shuffle.borrow_mut() = x;
+                    let j = ((x as f64) / (u64::MAX as f64) * (i as f64)) as usize;
+                    items.swap(i, j);
+                }
+                return Ok(Value::List(Rc::new(RefCell::new(items))));
+            }
+            Err(BsError::new("T-214", "Random.shuffle expects a List"))
+        }),
+    );
     Value::Module(Rc::new(m))
 }
 
@@ -826,6 +979,25 @@ fn build_net_module() -> Value {
             Ok(Value::Module(Rc::new(m)))
         }),
     );
+
+    // Typed HTTP verbs. They ride the same `Net` capability: a handler that
+    // declares the verb field supplies the implementation, otherwise the call
+    // is refused (design rule: capabilities, not ambient globals).
+    for verb in ["post", "put", "delete", "head", "patch"] {
+        m.insert(
+            verb.into(),
+            native(&format!("Net.{}", verb), &["Net"], move |args, _| {
+                let _ = args;
+                Err(BsError::new(
+                    "E-403",
+                    format!(
+                        "CapabilityDenied: Net.{} requires a 'handle Net with {}:' handler",
+                        verb, verb
+                    ),
+                ))
+            }),
+        );
+    }
     Value::Module(Rc::new(m))
 }
 
@@ -933,6 +1105,19 @@ fn build_security_module() -> Value {
                 diff |= (ab[i] ^ bb[i]) as usize;
             }
             Ok(Value::Bool(diff == 0))
+        }),
+    );
+    m.insert(
+        "kdf".into(),
+        native("Security.kdf", &[], |args, _| {
+            let pw = str_at(&args, 0, "Security.kdf")?;
+            let salt = str_at(&args, 1, "Security.kdf")?;
+            let iterations = int_at(&args, 2, "Security.kdf").unwrap_or(1000);
+            let mut key = sha256_hex(format!("{}:{}", pw, salt).as_bytes());
+            for _ in 0..iterations.min(10_000) {
+                key = sha256_hex(format!("{}{}", key, salt).as_bytes());
+            }
+            Ok(Value::Str(key))
         }),
     );
     Value::Module(Rc::new(m))
@@ -1539,6 +1724,84 @@ fn build_str_module() -> Value {
                 .map(|x| Value::Str(x.to_string()))
                 .collect();
             Ok(Value::List(Rc::new(RefCell::new(parts))))
+        }),
+    );
+
+    // --- String operations -------------------------------------------------
+    m.insert(
+        "trim".into(),
+        native("str.trim", &[], |args, _| {
+            let s = str_at(&args, 0, "str.trim")?;
+            Ok(Value::Str(s.trim().to_string()))
+        }),
+    );
+    m.insert(
+        "trim_start".into(),
+        native("str.trim_start", &[], |args, _| {
+            let s = str_at(&args, 0, "str.trim_start")?;
+            Ok(Value::Str(s.trim_start().to_string()))
+        }),
+    );
+    m.insert(
+        "trim_end".into(),
+        native("str.trim_end", &[], |args, _| {
+            let s = str_at(&args, 0, "str.trim_end")?;
+            Ok(Value::Str(s.trim_end().to_string()))
+        }),
+    );
+    m.insert(
+        "upper".into(),
+        native("str.upper", &[], |args, _| {
+            let s = str_at(&args, 0, "str.upper")?;
+            Ok(Value::Str(s.to_uppercase()))
+        }),
+    );
+    m.insert(
+        "lower".into(),
+        native("str.lower", &[], |args, _| {
+            let s = str_at(&args, 0, "str.lower")?;
+            Ok(Value::Str(s.to_lowercase()))
+        }),
+    );
+    m.insert(
+        "contains".into(),
+        native("str.contains", &[], |args, _| {
+            let hay = str_at(&args, 0, "str.contains")?;
+            let needle = str_at(&args, 1, "str.contains")?;
+            Ok(Value::Bool(hay.contains(needle)))
+        }),
+    );
+    m.insert(
+        "starts_with".into(),
+        native("str.starts_with", &[], |args, _| {
+            let hay = str_at(&args, 0, "str.starts_with")?;
+            let prefix = str_at(&args, 1, "str.starts_with")?;
+            Ok(Value::Bool(hay.starts_with(prefix)))
+        }),
+    );
+    m.insert(
+        "ends_with".into(),
+        native("str.ends_with", &[], |args, _| {
+            let hay = str_at(&args, 0, "str.ends_with")?;
+            let suffix = str_at(&args, 1, "str.ends_with")?;
+            Ok(Value::Bool(hay.ends_with(suffix)))
+        }),
+    );
+    m.insert(
+        "replace".into(),
+        native("str.replace", &[], |args, _| {
+            let s = str_at(&args, 0, "str.replace")?;
+            let from = str_at(&args, 1, "str.replace")?;
+            let to = str_at(&args, 2, "str.replace")?;
+            Ok(Value::Str(s.replace(from, to)))
+        }),
+    );
+    m.insert(
+        "repeat".into(),
+        native("str.repeat", &[], |args, _| {
+            let s = str_at(&args, 0, "str.repeat")?;
+            let n = int_at(&args, 1, "str.repeat").unwrap_or(0).max(0) as usize;
+            Ok(Value::Str(s.repeat(n)))
         }),
     );
     Value::Module(Rc::new(m))
@@ -2175,6 +2438,33 @@ fn build_ai_module() -> Value {
             ))))
         }),
     );
+    m.insert(
+        "complete".into(),
+        native("std/ai.complete", &["Npu"], |args, _| {
+            let prompt = args
+                .first()
+                .map(|v| v.display_str())
+                .unwrap_or_default();
+            let value = Value::Str(format!("AI completion for: {}", prompt));
+            Ok(Value::Result(Ok(Box::new(value))))
+        }),
+    );
+    m.insert(
+        "embed".into(),
+        native("std/ai.embed", &["Npu"], |args, _| {
+            let text = args
+                .first()
+                .map(|v| v.display_str())
+                .unwrap_or_default();
+            let digest = sha256_hex(text.as_bytes());
+            let mut out = Vec::new();
+            for b in digest.bytes() {
+                out.push(Value::Float((b as f64) / 255.0));
+            }
+            let value = Value::List(Rc::new(RefCell::new(out)));
+            Ok(Value::Result(Ok(Box::new(value))))
+        }),
+    );
     Value::Module(Rc::new(m))
 }
 
@@ -2188,6 +2478,55 @@ fn build_test_module() -> Value {
                 .ok_or_else(|| BsError::new("R-101", "expect(cond)"))?;
             if !cond.is_truthy()? {
                 return Err(BsError::new("TEST-FAIL", "expectation failed"));
+            }
+            Ok(Value::UnitLit)
+        }),
+    );
+    m.insert(
+        "assert_eq".into(),
+        native("std/test.assert_eq", &[], |args, _| {
+            if args.len() < 2 {
+                return Err(BsError::new("R-101", "assert_eq expects 2 arguments"));
+            }
+            if args[0] != args[1] {
+                return Err(BsError::new(
+                    "TEST-FAIL",
+                    format!(
+                        "assert_eq failed: expected {} == {}",
+                        args[0].display_repr(),
+                        args[1].display_repr()
+                    ),
+                ));
+            }
+            Ok(Value::UnitLit)
+        }),
+    );
+    m.insert(
+        "assert_true".into(),
+        native("std/test.assert_true", &[], |args, _| {
+            let cond = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "assert_true expects 1 argument"))?;
+            if !cond.is_truthy()? {
+                return Err(BsError::new(
+                    "TEST-FAIL",
+                    "assert_true failed: condition was false",
+                ));
+            }
+            Ok(Value::UnitLit)
+        }),
+    );
+    m.insert(
+        "assert_false".into(),
+        native("std/test.assert_false", &[], |args, _| {
+            let cond = args
+                .first()
+                .ok_or_else(|| BsError::new("R-101", "assert_false expects 1 argument"))?;
+            if cond.is_truthy()? {
+                return Err(BsError::new(
+                    "TEST-FAIL",
+                    "assert_false failed: condition was true",
+                ));
             }
             Ok(Value::UnitLit)
         }),

@@ -79,6 +79,8 @@ const KNOWN_GLOBALS: &[&str] = &[
     // capability / utility namespaces
     "Console", "Fs", "Files", "Env", "Process", "Clock", "Random", "Net", "Storage", "Audit",
     "Security", "Identity", "uid", "Math", "Json", "Path", "Collation", "fmt", "Test",
+    // standard library module namespaces (LANGUAGE-REFERENCE §14.1)
+    "Str", "List", "Collections", "Web", "AI", "Deploy", "Product", "Media", "Spatial",
 ];
 
 fn is_known_global(name: &str) -> bool {
