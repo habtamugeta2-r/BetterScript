@@ -72,8 +72,11 @@ cargo test
 
 | Path | Description |
 | :--- | :--- |
+| [`Cargo.toml`](Cargo.toml) | Single `betterscript` package; `bs` binary; sources live in `compiler/` + `stdlib/` |
+| [`compiler/`](compiler/) | Rust compiler: lexer, layout, parser, AST, checker (types/units/refinements/ownership/authority/flow), evaluator, canonicalizer, Datalog, autodiff, web codegen, formatter, REPL, CLI |
+| [`stdlib/`](stdlib/) | Recreated standard library (`std/...`), separate from the compiler; compiled in as `crate::stdlib`. See [`stdlib/README.md`](stdlib/README.md) |
 | [`SPEC.md`](SPEC.md) | Unified BetterScript language specification |
-| [`Cargo.toml`](Cargo.toml) and [`src/`](src/) | Rust compiler, checker, runtime, web code generator, formatter, and REPL |
+| [`LANGUAGE-REFERENCE.md`](LANGUAGE-REFERENCE.md) | Generated language reference (syntax + standard-library outline) |
 | [`docs/type-system.md`](docs/type-system.md) | Types, 10-dimension units, refinements, ownership, and linearity |
 | [`docs/authority-and-flow.md`](docs/authority-and-flow.md) | Capabilities, handlers, delegation, revocation, and `(C, I)` flow lattice |
 | [`docs/reactivity-and-ui.md`](docs/reactivity-and-ui.md) | Reactive transactions, structured concurrency, components, styles, and A11y checks |

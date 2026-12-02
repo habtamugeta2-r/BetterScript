@@ -1,180 +1,24 @@
+// Recreated BetterScript standard library.
+//
+// Design rules (LANGUAGE-REFERENCE §14 / BOOK Chapter 48):
+// typed capabilities, no hidden effects, units everywhere they apply,
+// no global mutable state, small stable surface, declared portability.
+//
+// Module map (13 std modules):
+//   std/collections, std/math, std/time, std/net, std/web, std/storage,
+//   std/security, std/media, std/spatial, std/ai, std/test, std/product,
+//   std/deploy
+// Capability namespaces are installed in `install_prelude`; `load_std_module`
+// recreates importable `std/...` modules.
+use super::core::*;
+use super::json::{parse_json, to_json};
 use crate::canon::sha256_hex;
 use crate::diagnostic::{BsError, BsResult};
-use crate::eval::Runtime;
-use crate::units::{parse_unit, Unit};
-use crate::value::{format_float, AuditRecord, CapToken, Env, StoreData, Value};
+use crate::units::{parse_unit, Rational};
+use crate::value::{AuditRecord, CapToken, Env, StoreData, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-
-fn native(
-    name: &str,
-    caps: &[&str],
-    f: impl Fn(Vec<Value>, &mut Runtime) -> BsResult<Value> + 'static,
-) -> Value {
-    Value::NativeFn {
-        name: name.to_string(),
-        required_caps: caps.iter().map(|s| s.to_string()).collect(),
-        func: Rc::new(f),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Shared helpers for the standard library. Every fallible operation returns
-// `Result` (§14, rule 2), and units are preserved by quantity-aware helpers
-// (§14, rule 3).
-// ---------------------------------------------------------------------------
-
-fn arg_at<'a>(args: &'a [Value], i: usize, function: &str) -> BsResult<&'a Value> {
-    args.get(i)
-        .ok_or_else(|| BsError::new("R-101", format!("{}: missing argument {}", function, i + 1)))
-}
-
-fn str_at<'a>(args: &'a [Value], i: usize, function: &str) -> BsResult<&'a str> {
-    match arg_at(&args, i, function)? {
-        Value::Str(s) => Ok(s.as_str()),
-        other => Err(BsError::new(
-            "T-214",
-            format!("{}: expected str, found {}", function, other.type_name()),
-        )),
-    }
-}
-
-fn int_at(args: &[Value], i: usize, function: &str) -> BsResult<i64> {
-    match arg_at(&args, i, function)? {
-        Value::Int(n) => Ok(*n),
-        other => Err(BsError::new(
-            "T-214",
-            format!("{}: expected i64, found {}", function, other.type_name()),
-        )),
-    }
-}
-
-fn number(v: &Value) -> BsResult<f64> {
-    match v {
-        Value::Int(i) => Ok(*i as f64),
-        Value::Float(f) => Ok(*f),
-        Value::Quantity { val, unit } => Ok(*val * unit.scale),
-        other => Err(BsError::new(
-            "T-214",
-            format!("expected number, found {}", other.type_name()),
-        )),
-    }
-}
-
-/// Copy the elements of any sequence-like value into a plain `Vec`.
-fn elements(v: &Value) -> BsResult<Vec<Value>> {
-    match v {
-        Value::List(items) => Ok(items.borrow().clone()),
-        Value::Tuple(items) => Ok(items.clone()),
-        Value::Set(items) => Ok(items.borrow().clone()),
-        Value::Stream(items) => Ok(items.clone()),
-        Value::Map(entries) => Ok(entries
-            .borrow()
-            .iter()
-            .map(|(k, _)| k.clone())
-            .collect()),
-        other => Err(BsError::new(
-            "T-214",
-            format!("expected a sequence, found {}", other.type_name()),
-        )),
-    }
-}
-
-fn list_value(items: Vec<Value>) -> Value {
-    Value::List(Rc::new(RefCell::new(items)))
-}
-
-fn struct_value(name: &str, fields: Vec<(&str, Value)>) -> Value {
-    Value::Struct {
-        name: name.to_string(),
-        fields: Rc::new(RefCell::new(
-            fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        )),
-    }
-}
-
-fn field(v: &Value, name: &str) -> BsResult<Value> {
-    match v {
-        Value::Struct { fields, .. } => fields
-            .borrow()
-            .get(name)
-            .cloned()
-            .ok_or_else(|| BsError::new("R-105", format!("missing field '{}'", name))),
-        _ => Err(BsError::new("T-214", "expected a struct value")),
-    }
-}
-
-fn set_field(v: &Value, name: &str, value: Value) -> BsResult<()> {
-    match v {
-        Value::Struct { fields, .. } => {
-            fields.borrow_mut().insert(name.to_string(), value);
-            Ok(())
-        }
-        _ => Err(BsError::new("T-214", "expected a struct value")),
-    }
-}
-
-fn ok_value(v: Value) -> Value {
-    Value::Result(Ok(Box::new(v)))
-}
-
-fn err_value(message: impl Into<String>) -> Value {
-    Value::Result(Err(Box::new(Value::Str(message.into()))))
-}
-
-/// A quantity value expressed in the given unit. Scalars pass through.
-fn in_unit(v: &Value, unit: &Unit) -> BsResult<f64> {
-    match v {
-        Value::Quantity { val, unit: u } => {
-            if !u.compatible_with(unit) {
-                return Err(BsError::new(
-                    "T-214",
-                    format!("unit mismatch: expected '{}', found '{}'", unit, u),
-                ));
-            }
-            Ok(*val * (u.scale / unit.scale))
-        }
-        other => number(other),
-    }
-}
-
-/// Sum a sequence, preserving its dimension and display unit.
-fn sum_values(items: &[Value], function: &str) -> BsResult<Value> {
-    if items.is_empty() {
-        return Ok(Value::Int(0));
-    }
-    let mut unit: Option<Unit> = match &items[0] {
-        Value::Quantity { unit, .. } => Some(unit.clone()),
-        _ => None,
-    };
-    let mut total = 0.0;
-    for v in items {
-        if let Some(u) = &unit {
-            if !matches!(v, Value::Quantity { .. }) {
-                unit = None;
-                total = number(&items[0])?;
-                total += number(v)?;
-                continue;
-            }
-            total += in_unit(v, u)?;
-        } else {
-            if let Value::Quantity { unit: u, .. } = v {
-                // Mixed scalar/quantity: adopt the quantity's unit.
-                unit = Some(u.clone());
-                total = in_unit(&items[0], u)? + in_unit(v, u)?;
-            } else {
-                total += number(v)?;
-            }
-        }
-    }
-    let _ = function;
-    match unit {
-        Some(u) if !u.is_dimensionless() => Ok(Value::Quantity { val: total, unit: u }),
-        _ => Ok(Value::Float(total)),
-    }
-}
-
 pub fn install_prelude(env: &Rc<RefCell<Env>>) {
     let mut e = env.borrow_mut();
 
@@ -594,6 +438,7 @@ pub fn load_std_module(spec: &str) -> Option<Value> {
         "std/spatial" => Some(build_spatial_module()),
         "std/web" => Some(build_web_module()),
         "std/ai" => Some(build_ai_module()),
+        "std/media" => Some(build_media_module()),
         "std/test" => Some(build_test_module()),
         "std/product" => Some(build_product_module()),
         "std/deploy" => Some(build_deploy_module()),
@@ -1180,25 +1025,27 @@ fn build_math_module() -> Value {
                         }
                         Ok(Value::Float(func(*val * unit.scale)))
                     }
-                    Value::Quantity { val, unit } if matches!(name, "abs" | "floor" | "ceil" | "round" | "trunc") => {
-                        Ok(Value::Quantity { val: func(*val), unit: unit.clone() })
+                    Value::Quantity { val, unit }
+                        if matches!(name, "abs" | "floor" | "ceil" | "round" | "trunc") =>
+                    {
+                        Ok(Value::Quantity {
+                            val: func(*val),
+                            unit: unit.clone(),
+                        })
                     }
                     Value::Quantity { val, unit } if name == "sqrt" || name == "cbrt" => {
-                        let power = if name == "sqrt" { 2i8 } else { 3i8 };
-                        let mut dims = unit.dims;
-                        for d in &mut dims {
-                            *d /= power;
-                        }
-                        let label = Unit::canonical_label(&dims, unit.currency_tag.as_deref());
-                        let mut result_u = unit.clone();
-                        result_u.dims = dims;
-                        result_u.label = label;
-                        result_u.scale = 1.0;
+                        let power = if name == "sqrt" { 2i64 } else { 3i64 };
+                        let result_u = unit
+                            .clone()
+                            .pow_rational(Rational::new(1, power));
                         let canonical = (*val * unit.scale).powf(1.0 / power as f64);
                         if result_u.is_dimensionless() {
                             Ok(Value::Float(canonical))
                         } else {
-                            Ok(Value::Quantity { val: canonical, unit: result_u })
+                            Ok(Value::Quantity {
+                                val: canonical,
+                                unit: result_u,
+                            })
                         }
                     }
                     other => Ok(Value::Float(func(number(other)?))),
@@ -1318,18 +1165,28 @@ fn build_math_module() -> Value {
             let mut result: Option<Value> = None;
             for (x, y) in a.iter().zip(b.iter()) {
                 let p = match (x, y) {
-                    (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
+                    (
+                        Value::Quantity { val: v1, unit: u1 },
+                        Value::Quantity { val: v2, unit: u2 },
+                    ) => {
                         let prod = u1.mul(u2)?;
-                        Value::Quantity { val: v1 * u1.scale * v2 * u2.scale, unit: prod }
+                        Value::Quantity {
+                            val: v1 * u1.scale * v2 * u2.scale,
+                            unit: prod,
+                        }
                     }
                     _ => Value::Float(number(x)? * number(y)?),
                 };
                 result = Some(match result {
                     None => p,
                     Some(acc) => match (acc, p) {
-                        (Value::Quantity { val: a1, unit: u1 }, Value::Quantity { val: a2, unit: u2 }) => {
-                            Value::Quantity { val: a1 + in_unit(&Value::Quantity { val: a2, unit: u2 }, &u1)?, unit: u1 }
-                        }
+                        (
+                            Value::Quantity { val: a1, unit: u1 },
+                            Value::Quantity { val: a2, unit: u2 },
+                        ) => Value::Quantity {
+                            val: a1 + in_unit(&Value::Quantity { val: a2, unit: u2 }, &u1)?,
+                            unit: u1,
+                        },
                         (a, b) => Value::Float(number(&a)? + number(&b)?),
                     },
                 });
@@ -1358,8 +1215,13 @@ fn build_math_module() -> Value {
         "norm".into(),
         native("Math.norm", &[], |args, _| {
             let a = elements(arg_at(&args, 0, "Math.norm")?)?;
-            let sum: f64 = a.iter().map(number).collect::<BsResult<Vec<_>>>()?
-                .into_iter().map(|x| x * x).sum();
+            let sum: f64 = a
+                .iter()
+                .map(number)
+                .collect::<BsResult<Vec<_>>>()?
+                .into_iter()
+                .map(|x| x * x)
+                .sum();
             Ok(Value::Float(sum.sqrt()))
         }),
     );
@@ -1374,7 +1236,10 @@ fn build_math_module() -> Value {
             let mut acc = 0.0;
             for (x, y) in a.iter().zip(b.iter()) {
                 let d = match (x, y) {
-                    (Value::Quantity { val: v1, unit: u1 }, Value::Quantity { val: v2, unit: u2 }) => {
+                    (
+                        Value::Quantity { val: v1, unit: u1 },
+                        Value::Quantity { val: v2, unit: u2 },
+                    ) => {
                         let b1 = v1 * u1.scale;
                         let b2 = v2 * u2.scale;
                         b1 - b2
@@ -1413,9 +1278,13 @@ fn build_math_module() -> Value {
             let a = elements(arg_at(&args, 0, "Math.mat_mul")?)?;
             let b = elements(arg_at(&args, 1, "Math.mat_mul")?)?;
             let mut left = Vec::new();
-            for row in &a { left.push(elements(row)?); }
+            for row in &a {
+                left.push(elements(row)?);
+            }
             let mut right = Vec::new();
-            for row in &b { right.push(elements(row)?); }
+            for row in &b {
+                right.push(elements(row)?);
+            }
             if left.is_empty() || right.is_empty() || right[0].len() != left.len() {
                 return Err(BsError::new("T-214", "Math.mat_mul: shape mismatch"));
             }
@@ -1442,7 +1311,9 @@ fn build_math_module() -> Value {
         native("Math.fixed", &[], |args, _| {
             let places = int_at(&args, 1, "Math.fixed").unwrap_or(3).max(0) as u32;
             let scale = 10i64.pow(places);
-            Ok(Value::Int((number(arg_at(&args, 0, "Math.fixed")?)? * scale as f64).round() as i64))
+            Ok(Value::Int(
+                (number(arg_at(&args, 0, "Math.fixed")?)? * scale as f64).round() as i64,
+            ))
         }),
     );
     m.insert(
@@ -1450,7 +1321,124 @@ fn build_math_module() -> Value {
         native("Math.unfixed", &[], |args, _| {
             let places = int_at(&args, 1, "Math.unfixed").unwrap_or(3).max(0) as u32;
             let scale = 10f64.powi(places as i32);
-            Ok(Value::Float(int_at(&args, 0, "Math.unfixed")? as f64 / scale))
+            Ok(Value::Float(
+                int_at(&args, 0, "Math.unfixed")? as f64 / scale,
+            ))
+        }),
+    );
+
+    // --- Higher-order and special-function numeric operations ---------
+    m.insert(
+        "lerp".into(),
+        native("Math.lerp", &[], |args, _| {
+            let a = arg_at(&args, 0, "Math.lerp")?;
+            let b = arg_at(&args, 1, "Math.lerp")?;
+            let t = number(arg_at(&args, 2, "Math.lerp")?)?;
+            if let (Value::Quantity { val: va, unit }, Value::Quantity { val: vb, .. }) = (a, b) {
+                return Ok(Value::Quantity { val: va + (vb - va) * t, unit: unit.clone() });
+            }
+            let lo = number(&a)?;
+            let hi = number(&b)?;
+            Ok(Value::Float(lo + (hi - lo) * t))
+        }),
+    );
+    m.insert(
+        "gcd".into(),
+        native("Math.gcd", &[], |args, _| {
+            let a = number(arg_at(&args, 0, "Math.gcd")?)? as i64;
+            let b = number(arg_at(&args, 1, "Math.gcd")?)? as i64;
+            let (mut x, mut y) = (a.abs(), b.abs());
+            while y != 0 {
+                let t = x % y;
+                x = y;
+                y = t;
+            }
+            Ok(Value::Int(x))
+        }),
+    );
+    m.insert(
+        "lcm".into(),
+        native("Math.lcm", &[], |args, _| {
+            let a = number(arg_at(&args, 0, "Math.lcm")?)? as i64;
+            let b = number(arg_at(&args, 1, "Math.lcm")?)? as i64;
+            let (mut x, mut y) = (a.abs(), b.abs());
+            while y != 0 {
+                let t = x % y;
+                x = y;
+                y = t;
+            }
+            let g = x;
+            Ok(Value::Int((a / g.max(1)).max(1) * b))
+        }),
+    );
+    m.insert(
+        "radians".into(),
+        native("Math.radians", &[], |args, _| {
+            Ok(Value::Float(
+                number(arg_at(&args, 0, "Math.radians")?)? * std::f64::consts::PI / 180.0,
+            ))
+        }),
+    );
+    m.insert(
+        "degrees".into(),
+        native("Math.degrees", &[], |args, _| {
+            Ok(Value::Float(
+                number(arg_at(&args, 0, "Math.degrees")?)? * 180.0 / std::f64::consts::PI,
+            ))
+        }),
+    );
+    m.insert(
+        "is_nan".into(),
+        native("Math.is_nan", &[], |args, _| {
+            Ok(Value::Bool(number(arg_at(&args, 0, "Math.is_nan")?)?.is_nan()))
+        }),
+    );
+    m.insert(
+        "is_infinite".into(),
+        native("Math.is_infinite", &[], |args, _| {
+            Ok(Value::Bool(number(arg_at(&args, 0, "Math.is_infinite")?)?.is_infinite()))
+        }),
+    );
+    m.insert(
+        "sign".into(),
+        native("Math.sign", &[], |args, _| {
+            let n = number(arg_at(&args, 0, "Math.sign")?)?;
+            Ok(Value::Int(if n > 0.0 { 1 } else if n < 0.0 { -1 } else { 0 }))
+        }),
+    );
+    m.insert(
+        "log".into(),
+        native("Math.log", &[], |args, _| {
+            let x = number(arg_at(&args, 0, "Math.log")?)?;
+            match args.get(1) {
+                Some(b) => Ok(Value::Float(x.ln() / number(b)? .ln())),
+                None => Ok(Value::Float(x.ln())),
+            }
+        }),
+    );
+    m.insert(
+        "range".into(),
+        native("Math.range", &[], |args, _| {
+            let min = number(arg_at(&args, 0, "Math.range")?)?;
+            let max = number(arg_at(&args, 1, "Math.range")?)?;
+            let step = if args.len() > 2 {
+                number(arg_at(&args, 2, "Math.range")?)?
+            } else {
+                (max - min).max(1e-9)
+            };
+            if step <= 0.0 {
+                return Err(BsError::new("R-101", "Math.range step must be positive"));
+            }
+            let mut out = Vec::new();
+            let mut v = min;
+            while v < max - 1e-12 {
+                out.push(Value::Float(v));
+                v += step;
+            }
+            if out.is_empty() {
+                out.push(Value::Float(max));
+            }
+            Ok(Value::List(Rc::new(RefCell::new(out))))
         }),
     );
     Value::Module(Rc::new(m))
@@ -1621,9 +1609,13 @@ fn build_collections_module() -> Value {
             };
             let cap = number(&field(q, "capacity")?)? as usize;
             if items.borrow().len() >= cap {
-                return Ok(err_value("QueueFull: queue has reached its declared capacity"));
+                return Ok(err_value(
+                    "QueueFull: queue has reached its declared capacity",
+                ));
             }
-            items.borrow_mut().push(arg_at(&args, 1, "Queue.push")?.clone());
+            items
+                .borrow_mut()
+                .push(arg_at(&args, 1, "Queue.push")?.clone());
             Ok(ok_value(Value::UnitLit))
         }),
     );
@@ -1702,7 +1694,10 @@ fn build_collections_module() -> Value {
                 .min_by(|(_, a), (_, b)| {
                     number(&field(a, "priority").unwrap_or(Value::Float(0.0)))
                         .unwrap_or(0.0)
-                        .partial_cmp(&number(&field(b, "priority").unwrap_or(Value::Float(0.0))).unwrap_or(0.0))
+                        .partial_cmp(
+                            &number(&field(b, "priority").unwrap_or(Value::Float(0.0)))
+                                .unwrap_or(0.0),
+                        )
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .map(|(i, _)| i)
@@ -1729,10 +1724,7 @@ fn build_collections_module() -> Value {
                     Some((_, existing)) => {
                         *existing = list_value(vec![existing.clone(), row.clone()]);
                     }
-                    None => index.push((
-                        Value::Str(k),
-                        list_value(vec![row.clone()]),
-                    )),
+                    None => index.push((Value::Str(k), list_value(vec![row.clone()]))),
                 }
             }
             Ok(Value::Map(Rc::new(RefCell::new(index))))
@@ -1743,7 +1735,12 @@ fn build_collections_module() -> Value {
         native("std/collections.lookup", &[], |args, _| {
             let idx = match arg_at(&args, 0, "Index.lookup")? {
                 Value::Map(m) => m,
-                other => return Err(BsError::new("T-214", format!("expected index, found {}", other.type_name()))),
+                other => {
+                    return Err(BsError::new(
+                        "T-214",
+                        format!("expected index, found {}", other.type_name()),
+                    ))
+                }
             };
             let key = arg_at(&args, 1, "Index.lookup")?.display_str();
             let found = idx
@@ -1811,19 +1808,30 @@ fn build_collections_module() -> Value {
         native("std/collections.merge", &[], |args, _| {
             let a = arg_at(&args, 0, "GCounter.merge")?;
             let b = arg_at(&args, 1, "GCounter.merge")?;
-            let left = match field(a, "counts")? { Value::Map(m) => m.clone(), _ => return Err(BsError::new("T-214", "not a counter")) };
-            let right = match field(b, "counts")? { Value::Map(m) => m.clone(), _ => return Err(BsError::new("T-214", "not a counter")) };
+            let left = match field(a, "counts")? {
+                Value::Map(m) => m.clone(),
+                _ => return Err(BsError::new("T-214", "not a counter")),
+            };
+            let right = match field(b, "counts")? {
+                Value::Map(m) => m.clone(),
+                _ => return Err(BsError::new("T-214", "not a counter")),
+            };
             let mut merged: Vec<(Value, Value)> = Vec::new();
             for (k, v) in left.borrow().iter().chain(right.borrow().iter()) {
                 let key = k.display_str();
                 let val = number(v)? as i64;
-                if let Some((_, Value::Int(existing))) = merged.iter_mut().find(|(mk, _)| mk.display_str() == key) {
+                if let Some((_, Value::Int(existing))) =
+                    merged.iter_mut().find(|(mk, _)| mk.display_str() == key)
+                {
                     *existing = (*existing).max(val);
                 } else {
                     merged.push((Value::Str(key), Value::Int(val)));
                 }
             }
-            Ok(struct_value("GCounter", vec![("counts", Value::Map(Rc::new(RefCell::new(merged))))]))
+            Ok(struct_value(
+                "GCounter",
+                vec![("counts", Value::Map(Rc::new(RefCell::new(merged))))],
+            ))
         }),
     );
 
@@ -1855,10 +1863,7 @@ fn build_collections_module() -> Value {
             let items = elements(arg_at(&args, 0, "chunk")?)?;
             let size = int_at(&args, 1, "chunk")?.max(1) as usize;
             Ok(list_value(
-                items
-                    .chunks(size)
-                    .map(|c| list_value(c.to_vec()))
-                    .collect(),
+                items.chunks(size).map(|c| list_value(c.to_vec())).collect(),
             ))
         }),
     );
@@ -1875,6 +1880,216 @@ fn build_collections_module() -> Value {
             ))
         }),
     );
+
+    // --- Map operations: maps are vectors of (key, value) pairs -----------
+    m.insert(
+        "map_get".into(),
+        native("std/collections.map_get", &[], |args, _| {
+            let m = arg_at(&args, 0, "Map.get")?;
+            let key = arg_at(&args, 1, "Map.get")?;
+            if let Value::Map(mm) = m {
+                let entries = mm.borrow();
+                let found = entries.iter().find(|(k, _)| k == key);
+                return Ok(match found {
+                    Some((_, v)) => Value::Option(Some(Box::new(v.clone()))),
+                    None => Value::Option(None),
+                });
+            }
+            Err(BsError::new("T-214", "Map.get expects a Map"))
+        }),
+    );
+    m.insert(
+        "map_insert".into(),
+        native("std/collections.map_insert", &[], |args, _| {
+            let m = arg_at(&args, 0, "Map.insert")?;
+            let key = arg_at(&args, 1, "Map.insert")?.clone();
+            let val = arg_at(&args, 2, "Map.insert")?.clone();
+            if let Value::Map(mm) = m {
+                let mut entries = mm.borrow().clone();
+                entries.retain(|(k, _)| *k != key);
+                entries.push((key, val));
+                *mm.borrow_mut() = entries;
+            }
+            Ok(ok_value(Value::UnitLit))
+        }),
+    );
+    m.insert(
+        "map_remove".into(),
+        native("std/collections.map_remove", &[], |args, _| {
+            let m = arg_at(&args, 0, "Map.remove")?;
+            let key = arg_at(&args, 1, "Map.remove")?;
+            if let Value::Map(mm) = m {
+                let mut found: Option<Value> = None;
+                let entries = std::mem::take(&mut *mm.borrow_mut());
+                let mut out: Vec<(Value, Value)> = Vec::new();
+                for (k, v) in entries {
+                    if &k == key {
+                        found = Some(v);
+                    } else {
+                        out.push((k, v));
+                    }
+                }
+                *mm.borrow_mut() = out;
+                return Ok(match found {
+                    Some(v) => Value::Option(Some(Box::new(v))),
+                    None => Value::Option(None),
+                });
+            }
+            Err(BsError::new("T-214", "Map.remove expects a Map"))
+        }),
+    );
+    m.insert(
+        "map_keys".into(),
+        native("std/collections.map_keys", &[], |args, _| {
+            let m = arg_at(&args, 0, "Map.keys")?;
+            if let Value::Map(mm) = m {
+                let keys = mm
+                    .borrow()
+                    .iter()
+                    .map(|(k, _)| k.clone())
+                    .collect::<Vec<Value>>();
+                return Ok(list_value(keys));
+            }
+            Err(BsError::new("T-214", "Map.keys expects a Map"))
+        }),
+    );
+    m.insert(
+        "map_values".into(),
+        native("std/collections.map_values", &[], |args, _| {
+            let m = arg_at(&args, 0, "Map.values")?;
+            if let Value::Map(mm) = m {
+                let vals = mm
+                    .borrow()
+                    .iter()
+                    .map(|(_, v)| v.clone())
+                    .collect::<Vec<Value>>();
+                return Ok(list_value(vals));
+            }
+            Err(BsError::new("T-214", "Map.values expects a Map"))
+        }),
+    );
+    m.insert(
+        "map_merge".into(),
+        native("std/collections.map_merge", &[], |args, _| {
+            let a = arg_at(&args, 0, "Map.merge")?;
+            let b = arg_at(&args, 1, "Map.merge")?;
+            let out = match (a, b) {
+                (Value::Map(am), Value::Map(bm)) => {
+                    let mut entries = am.borrow().clone();
+                    for (k, v) in bm.borrow().iter() {
+                        entries.retain(|(ek, _)| ek != k);
+                        entries.push((k.clone(), v.clone()));
+                    }
+                    entries
+                }
+                _ => return Err(BsError::new("T-214", "Map.merge expects Maps")),
+            };
+            Ok(Value::Map(Rc::new(RefCell::new(out))))
+        }),
+    );
+
+    // --- Set operations ------------------------------------------------------
+    m.insert(
+        "set_add".into(),
+        native("std/collections.set_add", &[], |args, _| {
+            let s = arg_at(&args, 0, "Set.add")?;
+            let v = arg_at(&args, 1, "Set.add")?.clone();
+            if let Value::Set(ss) = s {
+                let mut items = ss.borrow().clone();
+                if !items.contains(&v) {
+                    items.push(v);
+                }
+                *ss.borrow_mut() = items;
+            }
+            Ok(ok_value(Value::UnitLit))
+        }),
+    );
+    m.insert(
+        "set_has".into(),
+        native("std/collections.set_has", &[], |args, _| {
+            let s = arg_at(&args, 0, "Set.has")?;
+            let v = arg_at(&args, 1, "Set.has")?.clone();
+            Ok(Value::Bool(
+                if let Value::Set(ss) = s {
+                    ss.borrow().contains(&v)
+                } else {
+                    false
+                },
+            ))
+        }),
+    );
+    m.insert(
+        "set_size".into(),
+        native("std/collections.set_size", &[], |args, _| {
+            let s = arg_at(&args, 0, "Set.size")?;
+            Ok(Value::Int(
+                if let Value::Set(ss) = s {
+                    ss.borrow().len() as i64
+                } else {
+                    0
+                },
+            ))
+        }),
+    );
+    m.insert(
+        "set_union".into(),
+        native("std/collections.set_union", &[], |args, _| {
+            let a = arg_at(&args, 0, "Set.union")?;
+            let b = arg_at(&args, 1, "Set.union")?;
+            let out = if let (Value::Set(sa), Value::Set(sb)) = (a, b) {
+                let mut items = sa.borrow().clone();
+                for v in sb.borrow().iter() {
+                    if !items.contains(v) {
+                        items.push(v.clone());
+                    }
+                }
+                items
+            } else {
+                return Err(BsError::new("T-214", "Set.union expects Sets"));
+            };
+            Ok(Value::Set(Rc::new(RefCell::new(out))))
+        }),
+    );
+
+    // --- List operations ------------------------------------------------------
+    m.insert(
+        "list_flatten".into(),
+        native("std/collections.list_flatten", &[], |args, _| {
+            let xs = arg_at(&args, 0, "list.flatten")?;
+            let mut out = Vec::new();
+            if let Value::List(ll) = xs {
+                for v in ll.borrow().iter() {
+                    if let Value::List(inner) = v {
+                        out.extend(inner.borrow().iter().cloned());
+                    } else {
+                        out.push(v.clone());
+                    }
+                }
+            }
+            Ok(list_value(out))
+        }),
+    );
+    m.insert(
+        "list_index_of".into(),
+        native("std/collections.list_index_of", &[], |args, _| {
+            let xs = arg_at(&args, 0, "list.index_of")?;
+            let v = arg_at(&args, 1, "list.index_of")?.clone();
+            let mut idx: Option<i64> = None;
+            if let Value::List(ll) = xs {
+                for (i, item) in ll.borrow().iter().enumerate() {
+                    if *item == v {
+                        idx = Some(i as i64);
+                        break;
+                    }
+                }
+            }
+            Ok(match idx {
+                Some(i) => Value::Option(Some(Box::new(Value::Int(i)))),
+                None => Value::Option(None),
+            })
+        }),
+    );
+
     Value::Module(Rc::new(m))
 }
 
@@ -1939,6 +2154,17 @@ fn build_web_module() -> Value {
     Value::Module(Rc::new(m))
 }
 
+/// `std/media`: images, audio, video, camera, microphone, streams, codecs.
+///
+/// Capability-gated: this module exposes no ambient access. Real media
+/// operations require `Camera`, `Microphone`, `Haptics`, `Gpu`, or a `Net`
+/// handler; without one the compiler/runtime rejects the call. The native
+/// surface here is intentionally empty rather than pretending to reach
+/// hardware.
+fn build_media_module() -> Value {
+    Value::Module(Rc::new(HashMap::new()))
+}
+
 fn build_ai_module() -> Value {
     let mut m = HashMap::new();
     m.insert(
@@ -1984,189 +2210,4 @@ fn build_deploy_module() -> Value {
         }),
     );
     Value::Module(Rc::new(m))
-}
-
-fn to_json(v: &Value) -> String {
-    match v {
-        Value::UnitLit | Value::Option(None) => "null".into(),
-        Value::Option(Some(x)) => to_json(x),
-        Value::Bool(b) => b.to_string(),
-        Value::Int(i) => i.to_string(),
-        Value::Float(f) => format_float(*f),
-        Value::Quantity { val, unit } => format!("\"{}{}\"", format_float(*val), unit),
-        Value::Str(s) => format!("{:?}", s),
-        Value::Uid { id, .. } => format!("{:?}", id),
-        Value::Char(c) => format!("{:?}", c.to_string()),
-        Value::List(l) => {
-            let items: Vec<String> = l.borrow().iter().map(to_json).collect();
-            format!("[{}]", items.join(", "))
-        }
-        Value::Map(m) => {
-            let items: Vec<String> = m
-                .borrow()
-                .iter()
-                .map(|(k, v)| format!("{:?}: {}", k.display_str(), to_json(v)))
-                .collect();
-            format!("{{{}}}", items.join(", "))
-        }
-        Value::Struct { fields, .. } => {
-            let f = fields.borrow();
-            let mut keys: Vec<_> = f.keys().cloned().collect();
-            keys.sort();
-            let items: Vec<String> = keys
-                .into_iter()
-                .map(|k| format!("{:?}: {}", k, to_json(&f[&k])))
-                .collect();
-            format!("{{{}}}", items.join(", "))
-        }
-        other => format!("{:?}", other.display_str()),
-    }
-}
-
-fn parse_json(s: &str) -> Result<Value, String> {
-    let chars: Vec<char> = s.chars().collect();
-    let mut pos = 0usize;
-    let val = parse_json_val(&chars, &mut pos)?;
-    skip_ws(&chars, &mut pos);
-    if pos != chars.len() {
-        return Err("unexpected trailing characters in JSON".into());
-    }
-    Ok(val)
-}
-
-fn skip_ws(chars: &[char], pos: &mut usize) {
-    while *pos < chars.len() && chars[*pos].is_whitespace() {
-        *pos += 1;
-    }
-}
-
-fn parse_json_val(chars: &[char], pos: &mut usize) -> Result<Value, String> {
-    skip_ws(chars, pos);
-    if *pos >= chars.len() {
-        return Err("unexpected end of JSON".into());
-    }
-    match chars[*pos] {
-        '{' => {
-            *pos += 1;
-            let mut entries = Vec::new();
-            skip_ws(chars, pos);
-            if *pos < chars.len() && chars[*pos] == '}' {
-                *pos += 1;
-                return Ok(Value::Map(Rc::new(RefCell::new(entries))));
-            }
-            loop {
-                skip_ws(chars, pos);
-                let key = parse_json_str(chars, pos)?;
-                skip_ws(chars, pos);
-                if *pos >= chars.len() || chars[*pos] != ':' {
-                    return Err("expected ':' in JSON object".into());
-                }
-                *pos += 1;
-                let val = parse_json_val(chars, pos)?;
-                entries.push((Value::Str(key), val));
-                skip_ws(chars, pos);
-                if *pos < chars.len() && chars[*pos] == ',' {
-                    *pos += 1;
-                } else if *pos < chars.len() && chars[*pos] == '}' {
-                    *pos += 1;
-                    break;
-                } else {
-                    return Err("expected ',' or '}' in JSON object".into());
-                }
-            }
-            Ok(Value::Map(Rc::new(RefCell::new(entries))))
-        }
-        '[' => {
-            *pos += 1;
-            let mut items = Vec::new();
-            skip_ws(chars, pos);
-            if *pos < chars.len() && chars[*pos] == ']' {
-                *pos += 1;
-                return Ok(Value::List(Rc::new(RefCell::new(items))));
-            }
-            loop {
-                items.push(parse_json_val(chars, pos)?);
-                skip_ws(chars, pos);
-                if *pos < chars.len() && chars[*pos] == ',' {
-                    *pos += 1;
-                } else if *pos < chars.len() && chars[*pos] == ']' {
-                    *pos += 1;
-                    break;
-                } else {
-                    return Err("expected ',' or ']' in JSON array".into());
-                }
-            }
-            Ok(Value::List(Rc::new(RefCell::new(items))))
-        }
-        '"' => Ok(Value::Str(parse_json_str(chars, pos)?)),
-        't' if chars[*pos..].starts_with(&['t', 'r', 'u', 'e']) => {
-            *pos += 4;
-            Ok(Value::Bool(true))
-        }
-        'f' if chars[*pos..].starts_with(&['f', 'a', 'l', 's', 'e']) => {
-            *pos += 5;
-            Ok(Value::Bool(false))
-        }
-        'n' if chars[*pos..].starts_with(&['n', 'u', 'l', 'l']) => {
-            *pos += 4;
-            Ok(Value::Option(None))
-        }
-        c if c == '-' || c.is_ascii_digit() => {
-            let start = *pos;
-            if chars[*pos] == '-' {
-                *pos += 1;
-            }
-            while *pos < chars.len()
-                && (chars[*pos].is_ascii_digit()
-                    || matches!(chars[*pos], '.' | 'e' | 'E' | '+' | '-'))
-            {
-                *pos += 1;
-            }
-            let num: String = chars[start..*pos].iter().collect();
-            if num.contains('.') || num.contains('e') || num.contains('E') {
-                num.parse::<f64>()
-                    .map(Value::Float)
-                    .map_err(|_| format!("invalid JSON number '{}'", num))
-            } else {
-                num.parse::<i64>()
-                    .map(Value::Int)
-                    .map_err(|_| format!("invalid JSON int '{}'", num))
-            }
-        }
-        other => Err(format!("unexpected JSON token '{}'", other)),
-    }
-}
-
-fn parse_json_str(chars: &[char], pos: &mut usize) -> Result<String, String> {
-    if *pos >= chars.len() || chars[*pos] != '"' {
-        return Err("expected JSON string".into());
-    }
-    *pos += 1;
-    let mut out = String::new();
-    while *pos < chars.len() {
-        let c = chars[*pos];
-        *pos += 1;
-        if c == '"' {
-            return Ok(out);
-        }
-        if c == '\\' {
-            if *pos >= chars.len() {
-                return Err("unterminated JSON escape".into());
-            }
-            let esc = chars[*pos];
-            *pos += 1;
-            match esc {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                '/' => out.push('/'),
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                'r' => out.push('\r'),
-                other => out.push(other),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    Err("unterminated JSON string".into())
 }

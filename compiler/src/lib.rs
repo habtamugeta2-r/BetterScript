@@ -9,6 +9,10 @@ pub mod fmt;
 pub mod lexer;
 pub mod parser;
 pub mod repl;
+/// The recreated standard library. Its sources live in `stdlib/`,
+/// outside the compiler, but are compiled into the `betterscript` crate
+/// as `crate::stdlib`.
+#[path = "../../stdlib/src/lib.rs"]
 pub mod stdlib;
 pub mod token;
 pub mod units;

@@ -7,8 +7,8 @@ license = "Apache-2.0"
 
 [lib]
 name = "betterscript"
-path = "src/lib.rs"
+path = "compiler/src/lib.rs"
 
 [[bin]]
 name = "bs"
-path = "src/main.rs"
+path = "compiler/src/main.rs"

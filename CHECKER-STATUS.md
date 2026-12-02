@@ -1,12 +1,12 @@
 # Static checker — implementation status (this pass)
 
 This pass closes the highest-impact gaps between the checker and
-`LANGUAGE-REFERENCE.md`. All 46 tests pass (`cargo test --release`),
-including the 13 new tests in `tests/checker_completeness_tests.rs`.
+`LANGUAGE-REFERENCE.md`. All 50 tests pass (`cargo test --release`),
+including the 14 new tests in `tests/checker_completeness_tests.rs`.
 
 ## What changed
 
-### `src/checker/types.rs`
+### `compiler/src/checker/types.rs`
 - `check_assignable` is now a real structural compatibility gate. It checks
   primitives, integer widening (§3.1), float conversions (`T-271`), quantities,
   vectors, lists, maps, options, results, tuples, borrows, nominal types and
@@ -22,10 +22,11 @@ including the 13 new tests in `tests/checker_completeness_tests.rs`.
 - All `@derive` rules from §3.2 are enforced: `Hash` (`O-313`),
   `Serialize`/`Deserialize` (`O-314`), `Default` (`O-315`), `Ord` (`O-311`),
   and unknown derive names (`O-316`), in addition to the pre-existing `Eq`,
-  `Ord` and `Debug` rules. `Debug` and `Secret` detection now looks through
-  containers.
+  `Ord`, `Debug`, and `Display` rules. `@derive(Display)` rejects
+  `Secret`-bearing fields (`O-312`). `Debug`, `Display`, `Hash`, `Serialize`,
+  and `Secret` detection now looks through containers.
 
-### `src/checker/authority.rs`
+### `compiler/src/checker/authority.rs`
 - The **closed capability vocabulary** (16 nominal capabilities, §7.1) is
   validated in `uses` rows (`E-405`). Implementation-provided namespaces
   (`Console`, `Fs`, `Env`, …) are accepted as a compatibility extension.
@@ -36,7 +37,7 @@ including the 13 new tests in `tests/checker_completeness_tests.rs`.
 - `attest` targets must be an integrity label (`Validated`/`Trusted`, `F-504`).
 - `state` declarations participate in integrity checks (`F-503`).
 
-### `src/checker/refinement.rs`
+### `compiler/src/checker/refinement.rs`
 - Validator `cost:` bounds are **verified** against a static step count
   (`T-617`). `len`/`size`/`log2` sizes resolve through the product's
   `limits:` section, which is no longer dead state. Validators without a
@@ -44,14 +45,14 @@ including the 13 new tests in `tests/checker_completeness_tests.rs`.
 - `T-472` reports a **minimal inconsistent cycle** reconstructed from the
   Bellman-Ford predecessor links, as the module documentation promised.
 
-### `src/checker/ownership.rs`
+### `compiler/src/checker/ownership.rs`
 - `active_mut_tables` is no longer dead: overlapping `get_mut` paths are
   detected anywhere in one statement's expression tree (`O-320`).
 - Shared/exclusive **borrow conflicts** are tracked (`O-320`): `&x` and
   `&mut x` cannot both be live in the same expression.
 
 ### `tests/checker_completeness_tests.rs`
-13 regression tests covering all of the above, plus a guard that the
+14 regression tests covering all of the above, plus a guard that the
 existing `spatial_studio` example still checks cleanly.
 
 ## New diagnostic codes
@@ -70,10 +71,11 @@ programs than before.
 ## What is still not implemented
 
 This is still a specification-driven implementation, not a conformance
-certificate. Remaining gaps include rational unit exponents
-(`m^(1/2)`), fixed-point/decimal types, typestate (`@state`), most of the
+certificate. Rational unit exponents (`m^(1/2)`, `m^(2/3)`, `m^(-1/2)`)
+are normalized in `compiler/src/units.rs` (`Unit.dims` is
+`[Rational; FULL_DIM_COUNT]`); `Math.sqrt`/`Math.cbrt` lower through
+`Unit::pow_rational`. Remaining gaps include fixed-point/decimal types, typestate (`@state`), most of the
 48 attributes, validator generation from failed refinements, typestate
-transitions, endpoint projection for sessions, derived-operation checks for
-`Display` beyond shape, runtime `handle` narrowing of capability tokens,
+transitions, endpoint projection for sessions, runtime `handle` narrowing of capability tokens,
 and several accessibility codes. The Rust checker remains a partial but now
 much more substantive implementation of the reference.

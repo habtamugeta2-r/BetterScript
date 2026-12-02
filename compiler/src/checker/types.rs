@@ -399,6 +399,20 @@ impl TypeChecker {
                         }
                     }
                     let has_derive = |d: &str| derives.iter().any(|x| x == d);
+                    if has_derive("Display") {
+                        for (fname, fty) in &ftypes {
+                            if contains_secret_ty(fty) {
+                                diags.error(
+                                    "O-312",
+                                    format!(
+                                        "cannot derive Display for '{}' containing Secret field '{}'",
+                                        name, fname
+                                    ),
+                                    item.span,
+                                );
+                            }
+                        }
+                    }
                     for d in &derives {
                         if !DERIVABLE.contains(&d.as_str()) {
                             diags.warn(

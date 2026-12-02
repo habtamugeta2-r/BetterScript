@@ -236,6 +236,17 @@ struct S:
 }
 
 #[test]
+fn display_derive_rejects_secret_bearing_fields() {
+    let src = r#"
+@derive(Display)
+struct S:
+    token: Secret<str>
+"#;
+    let codes = codes(src);
+    assert!(codes.iter().any(|c| c == "O-312"), "missing O-312: {:?}", codes);
+}
+
+#[test]
 fn known_programs_still_parse_with_no_new_errors() {
     let src = std::fs::read_to_string("examples/spatial_studio.bs").unwrap();
     let prog = Parser::parse_source(&src).unwrap();
