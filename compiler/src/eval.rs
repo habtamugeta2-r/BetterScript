@@ -76,6 +76,8 @@ pub struct Runtime {
     pub global: Rc<RefCell<Env>>,
     pub units: UnitRegistry,
     pub structs: HashMap<String, Vec<FieldDecl>>,
+    /// Declared typestate names per struct, from `@state(Draft, Review, Published)`.
+    pub struct_states: HashMap<String, Vec<String>>,
     pub enums: HashMap<String, Vec<VariantDecl>>,
     pub methods: HashMap<(String, String), Value>,
     pub refinements: HashMap<String, Expr>,
@@ -115,6 +117,7 @@ impl Runtime {
             global,
             units: UnitRegistry::default(),
             structs: HashMap::new(),
+            struct_states: HashMap::new(),
             enums: HashMap::new(),
             methods: HashMap::new(),
             refinements: HashMap::new(),
@@ -433,8 +436,9 @@ impl Runtime {
                     self.methods
                         .insert((type_name.clone(), fn_name.clone()), vfn);
                 }
-                ItemKind::Struct { name, fields, .. } => {
+                ItemKind::Struct { name, fields, state_transitions, .. } => {
                     self.structs.insert(name.clone(), fields.clone());
+                    self.struct_states.insert(name.clone(), state_transitions.clone());
                 }
                 ItemKind::Enum { name, variants, .. } => {
                     self.enums.insert(name.clone(), variants.clone());
@@ -1236,9 +1240,14 @@ impl Runtime {
                         other => return Ok(other),
                     }
                 }
+                let initial_state = self
+                    .struct_states
+                    .get(&name)
+                    .and_then(|states| states.first().cloned());
                 Ok(Control::Val(Value::Struct {
                     name: name.clone(),
                     fields: Rc::new(RefCell::new(map)),
+                    state: initial_state,
                 }))
             }
             ExprKind::Unary { op, expr } => {

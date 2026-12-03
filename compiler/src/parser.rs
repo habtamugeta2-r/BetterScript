@@ -387,6 +387,19 @@ impl Parser {
             _ => ItemKind::Stmt(self.parse_stmt()?),
         };
 
+        // Extract `@state(Draft, Review, Published)` attribute into the struct's
+        // declared typestates, and remove it from the item's attribute list.
+        if let ItemKind::Struct { state_transitions, .. } = &mut kind {
+            if let Some(idx) = attrs.iter().position(|a| a.name == "state") {
+                let state_attr = attrs.remove(idx);
+                for arg in &state_attr.args {
+                    if let Expr::Ident(name) = &arg.value {
+                        state_transitions.push(name.clone());
+                    }
+                }
+            }
+        }
+
         Ok(Item {
             attrs,
             exported,
@@ -797,6 +810,7 @@ impl Parser {
             name,
             generics,
             fields,
+            state_transitions: Vec::new(),
         })
     }
 
@@ -1023,6 +1037,28 @@ impl Parser {
                 BsError::new("P-103", "expected ':' or '=' before function body").with_span(bspan),
             );
         };
+        // Extract `@requires(State)` and `@transitions(to: State)` from attributes.
+        let mut requires_state = None;
+        let mut transitions_to = None;
+        let mut filtered_attrs = Vec::new();
+        for attr in attrs {
+            if attr.name == "requires" {
+                if let Some(Expr::Ident(state)) = attr.args.get(0).map(|a| &a.value) {
+                    requires_state = Some(state.clone());
+                }
+            } else if attr.name == "transitions" {
+                for arg in &attr.args {
+                    if arg.key.as_deref() == Some("to") {
+                        if let Expr::Ident(state) = &arg.value {
+                            transitions_to = Some(state.clone());
+                        }
+                    }
+                }
+            } else {
+                filtered_attrs.push(attr);
+            }
+        }
+
         Ok(FnDecl {
             is_async,
             name,
@@ -1031,9 +1067,11 @@ impl Parser {
             return_type,
             uses,
             body,
-            attrs,
+            attrs: filtered_attrs,
             doc,
             span,
+            requires_state,
+            transitions_to,
         })
     }
 

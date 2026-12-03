@@ -30,6 +30,22 @@ pub fn check_ownership(prog: &Program, diags: &mut DiagnosticBag) {
                 if item.attrs.iter().any(|a| a.name == "copy") {
                     copy_structs.insert(name.clone());
                 }
+                // Validate @state typestate declarations: state names must be unique.
+                if let ItemKind::Struct { state_transitions, .. } = &item.kind {
+                    let mut seen: HashSet<String> = HashSet::new();
+                    for state in state_transitions {
+                        if !seen.insert(state.clone()) {
+                            diags.error(
+                                "T-280",
+                                format!(
+                                    "duplicate typestate '{}' in @state on struct '{}'",
+                                    state, name
+                                ),
+                                item.span,
+                            );
+                        }
+                    }
+                }
             }
             ItemKind::Store {
                 name, ty: Some(t), ..

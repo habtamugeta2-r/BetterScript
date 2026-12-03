@@ -114,6 +114,8 @@ pub enum ItemKind {
         name: String,
         generics: Vec<String>,
         fields: Vec<FieldDecl>,
+        /// Declared typestate names from `@state(Draft, Review, Published)`.
+        state_transitions: Vec<String>,
     },
     Enum {
         name: String,
@@ -191,6 +193,10 @@ pub struct FnDecl {
     pub attrs: Vec<Attribute>,
     pub doc: Option<String>,
     pub span: Span,
+    /// `@requires(State)` — method can only be called when the receiver is in this state.
+    pub requires_state: Option<String>,
+    /// `@transitions(to: State)` — after the call, the receiver moves to this state.
+    pub transitions_to: Option<String>,
 }
 
 #[derive(Debug, Clone)]

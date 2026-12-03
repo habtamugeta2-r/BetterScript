@@ -102,6 +102,7 @@ pub enum Value {
     Struct {
         name: String,
         fields: Rc<RefCell<HashMap<String, Value>>>,
+        state: Option<String>,
     },
     Enum {
         enum_name: Option<String>,
@@ -116,6 +117,10 @@ pub enum Value {
         uses: Option<Vec<String>>,
         is_diff: bool,
         env: Rc<RefCell<Env>>,
+        /// `@requires(State)` — method can only be called when receiver is in this state.
+        requires_state: Option<String>,
+        /// `@transitions(to: State)` — after the call, receiver moves to this state.
+        transitions_to: Option<String>,
     },
     NativeFn {
         name: String,
@@ -159,13 +164,15 @@ impl PartialEq for Value {
             (
                 Value::Struct {
                     name: n1,
+                    state: s1,
                     fields: f1,
                 },
                 Value::Struct {
                     name: n2,
+                    state: s2,
                     fields: f2,
                 },
-            ) => n1 == n2 && *f1.borrow() == *f2.borrow(),
+            ) => n1 == n2 && s1 == s2 && *f1.borrow() == *f2.borrow(),
             (
                 Value::Enum {
                     enum_name: e1,
@@ -295,7 +302,7 @@ impl Value {
                 let parts: Vec<String> = elems.iter().map(|v| v.display_repr()).collect();
                 format!("({})", parts.join(", "))
             }
-            Value::Struct { name, fields } => {
+            Value::Struct { name, state, fields } => {
                 let f = fields.borrow();
                 let mut keys: Vec<_> = f.keys().cloned().collect();
                 keys.sort();
@@ -303,7 +310,11 @@ impl Value {
                     .into_iter()
                     .map(|k| format!("{}: {}", k, f[&k].display_repr()))
                     .collect();
-                format!("{}({})", name, parts.join(", "))
+                let state_part = state
+                    .as_ref()
+                    .map(|s| format!(" @{}", s))
+                    .unwrap_or_default();
+                format!("{}{}({})", name, state_part, parts.join(", "))
             }
             Value::Enum {
                 enum_name,
