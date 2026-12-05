@@ -1,0 +1,10 @@
+[package]
+name = "bs-pkg"
+version = "0.1.0"
+edition = "2021"
+description = "BetterScript package & library manager: bs.toml manifests, bs.lock lockfiles, SemVer solver, local registry, vendoring, and unified module graph resolver"
+
+[dependencies]
+bs-diagnostics = { path = "../bs-diagnostics" }
+bs-syntax = { path = "../bs-syntax" }
+bs-util = { path = "../bs-util" }

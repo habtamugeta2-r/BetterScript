@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# BetterScript benchmark harness.
+# Measures .bsc size vs web bundles, startup, ContentStore dedup, hibernation,
+# and dirty-rect repaint. Reuses `bs bench`.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+if [[ ! -x ./target/debug/bs ]]; then
+  echo "[bench] building debug bs..."
+  cargo build --bin bs >/dev/null
+fi
+
+echo "===== BetterScript Benchmarks ====="
+./target/debug/bs bench examples/spatial_studio.bs
+
+echo ""
+echo "Artifact sizes:"
+if [[ -d build/bsc_spatial_studio ]]; then
+  ls -lh build/bsc_spatial_studio/*.bsc 2>/dev/null || true
+fi
+if [[ -d build/web_spatial_studio ]]; then
+  du -sh build/web_spatial_studio 2>/dev/null || true
+fi

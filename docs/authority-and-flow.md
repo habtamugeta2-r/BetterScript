@@ -4,7 +4,7 @@ BetterScript eliminates ambient authority and tracks confidentiality and integri
 
 ## 1. Explicit Capabilities (`uses { ... }` and `handle ... with ...`)
 
-- **Closed capability set:** `Console`, `Clock`, `Random`, `Net`, `Storage`, `Files`, `Fs`, `Env`, `Process`, `Clipboard`, `Camera`, `Microphone`, `SpatialSensor`, `Haptics`, `Gpu`, `Npu`, `Identity`, `Audit`, `Deploy`.
+- **Closed capability set (20 capabilities):** `Console`, `Clock`, `Random`, `Net`, `Storage`, `Files`, `Fs`, `Env`, `Process`, `Clipboard`, `Camera`, `Microphone`, `SpatialSensor`, `Haptics`, `Gpu`, `Npu`, `Identity`, `Audit`, `Deploy`, `Pedersen`. (`Security` is a stdlib namespace, not a capability.)
 - Importing a module never grants authority. Functions declare required capabilities with `uses { ... }`; calling a higher-authority function without declaring its capabilities fails checking (`E-401`).
 - **`handle <Cap> with:`** substitutes capability handlers locally. Handlers may only maintain or **narrow** available authority (`E-402` rejects widening).
 - **Sandbox CLI flags:** `bs --sandbox --allow Console run script.bs` denies every capability outside the allowlist during static checking and execution.

@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# BetterScript development helper.
+# Usage: ./scripts/dev <command> [args...]
+#
+# Commands:
+#   build          Build the `bs` CLI (debug)
+#   release        Build the `bs` CLI (release)
+#   check          Run cargo clippy -D warnings + cargo test --workspace
+#   fmt            Format Rust sources (cargo fmt) and BetterScript corpus (bs fmt)
+#   fmt-check      Verify formatting is clean
+#   test           Run Rust workspace tests + BetterScript test suite
+#   gate           Run the full verification gate (fmt + clippy + test + bs smoke)
+#   run <file>     Build then run a .bs file with the debug binary
+#   build-web <file>  Build web compatibility bundle
+#   build-bsc <file>  Build portable .bsc unit
+#   render <file>  Native post-browser render to build/render_out
+#   host <file>    Host a capsule and emit a frame
+#   bench          Run bs bench on spatial_studio
+#   clean          Remove target/ and build artifacts
+#   watch          (placeholder) Re-run check on file changes
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+BS_DEBUG="./target/debug/bs"
+BS_RELEASE="./target/release/bs"
+
+ensure_build() {
+  if [[ ! -x "$BS_DEBUG" ]]; then
+    echo "[dev] building debug bs..."
+    cargo build --bin bs >/dev/null
+  fi
+}
+
+cmd_build() { cargo build --bin bs; }
+cmd_release() { cargo build --release --bin bs; }
+
+cmd_check() {
+  echo "[dev] cargo clippy -D warnings"
+  cargo clippy --workspace --all-targets -- -D warnings
+  echo "[dev] cargo test --workspace --no-fail-fast"
+  cargo test --workspace --no-fail-fast
+}
+
+cmd_fmt() {
+  echo "[dev] cargo fmt --all"
+  cargo fmt --all
+  echo "[dev] bs fmt corpus"
+  ensure_build
+  "$BS_DEBUG" fmt examples/*.bs tests/scripts/*.bs
+}
+
+cmd_fmt_check() {
+  echo "[dev] cargo fmt --check"
+  cargo fmt --all -- --check
+  echo "[dev] bs fmt --check corpus"
+  ensure_build
+  "$BS_DEBUG" fmt --check examples/*.bs tests/scripts/*.bs
+}
+
+cmd_test() {
+  echo "[dev] cargo test --workspace --no-fail-fast"
+  cargo test --workspace --no-fail-fast
+  echo "[dev] bs test tests/scripts"
+  ensure_build
+  "$BS_DEBUG" test tests/scripts
+}
+
+cmd_gate() {
+  echo "[dev] ===== BetterScript Verification Gate ====="
+  make gate
+}
+
+cmd_run() {
+  local file="${1:-}"
+  [[ -n "$file" ]] || { echo "usage: ./scripts/dev run <file.bs>"; exit 2; }
+  ensure_build
+  "$BS_DEBUG" run "$file"
+}
+
+cmd_build_web() {
+  local file="${1:-}"
+  [[ -n "$file" ]] || { echo "usage: ./scripts/dev build-web <file.bs>"; exit 2; }
+  ensure_build
+  "$BS_DEBUG" build "$file" --emit web -o build/web_$(basename "$file" .bs)
+}
+
+cmd_build_bsc() {
+  local file="${1:-}"
+  [[ -n "$file" ]] || { echo "usage: ./scripts/dev build-bsc <file.bs>"; exit 2; }
+  ensure_build
+  "$BS_DEBUG" build "$file" --emit bsc -o build/bsc_$(basename "$file" .bs)
+}
+
+cmd_render() {
+  local file="${1:-}"
+  [[ -n "$file" ]] || { echo "usage: ./scripts/dev render <file.bs|.bsc>"; exit 2; }
+  ensure_build
+  "$BS_DEBUG" render "$file" -o build/render_out
+}
+
+cmd_host() {
+  local file="${1:-}"
+  [[ -n "$file" ]] || { echo "usage: ./scripts/dev host <file.bs|.bsc>"; exit 2; }
+  ensure_build
+  "$BS_DEBUG" host "$file" -o build/host_out
+}
+
+cmd_bench() {
+  ensure_build
+  "$BS_DEBUG" bench examples/spatial_studio.bs
+}
+
+cmd_clean() {
+  echo "[dev] cleaning target/ and build/"
+  cargo clean
+  rm -rf build out out_spatial out_web out_bsc
+}
+
+cmd_watch() {
+  echo "[dev] watch mode not yet implemented. Use 'entr' or your IDE file watcher."
+  echo "  Recommended: run 'cargo watch -x check' or 'watchexec -c make gate'"
+}
+
+usage() {
+  echo "BetterScript dev helper"
+  echo ""
+  echo "Usage: ./scripts/dev <command> [args...]"
+  echo ""
+  echo "Commands:"
+  echo "  build          Build debug bs CLI"
+  echo "  release        Build release bs CLI"
+  echo "  check          clippy -D warnings + cargo test"
+  echo "  fmt            cargo fmt + bs fmt corpus"
+  echo "  fmt-check      Verify formatting"
+  echo "  test           cargo test + bs test suite"
+  echo "  gate           Full verification gate (make gate)"
+  echo "  run <file>     Run a .bs file"
+  echo "  build-web <file>  Build web bundle"
+  echo "  build-bsc <file>  Build portable .bsc unit"
+  echo "  render <file>  Native post-browser render"
+  echo "  host <file>    Host capsule + emit frame"
+  echo "  bench          Run bs bench"
+  echo "  clean          Clean target/ and build/"
+  echo "  watch          Placeholder for file watcher"
+}
+
+case "${1:-help}" in
+  build) cmd_build ;;
+  release) cmd_release ;;
+  check) cmd_check ;;
+  fmt) cmd_fmt ;;
+  fmt-check) cmd_fmt_check ;;
+  test) cmd_test ;;
+  gate) cmd_gate ;;
+  run) cmd_run "${2:-}" ;;
+  build-web) cmd_build_web "${2:-}" ;;
+  build-bsc) cmd_build_bsc "${2:-}" ;;
+  render) cmd_render "${2:-}" ;;
+  host) cmd_host "${2:-}" ;;
+  bench) cmd_bench ;;
+  clean) cmd_clean ;;
+  watch) cmd_watch ;;
+  help|*) usage ;;
+esac

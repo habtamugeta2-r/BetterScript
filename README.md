@@ -20,6 +20,49 @@
 - **Relations, protocols, automatic differentiation, and canonical fingerprints:**
   - Stratified Datalog relations (`rel`), multiparty `session` protocols, dimensional `@diff` and `grad`, `catalogue` localization with CLDR plural rules, and `K1`–`K7` SHA-256 contract fingerprints (`bs fingerprint`).
 
+## Modular Architecture (Cargo workspace)
+
+BetterScript is implemented as a **Cargo workspace**. The `betterscript` package
+(`bs` CLI + library) depends on a set of small, layered `bs-*` crates under
+[`crates/`](crates/):
+
+| Crate | Role |
+| --- | --- |
+| [`bs-diagnostics`](crates/bs-diagnostics) | Source spans + structured diagnostics + `DiagnosticBag`. |
+| [`bs-units`](crates/bs-units) | Rational ℚ¹² dimensional unit & `Decimal` algebra. |
+| [`bs-syntax`](crates/bs-syntax) | Layout-sensitive lexer, parser, AST, canonical formatter. |
+| [`bs-ir`](crates/bs-ir) | BS-Core kernel, desugaring, typed Core IR, CFG, Reactive/Session/Placement IRs. |
+| [`bs-check`](crates/bs-check) | Orchestrated L1–L4 + domain static checker. |
+| [`bs-codegen`](crates/bs-codegen) | K1–K7 canonicalization, SHA-256 fingerprints, proof-carrying package manifests, web compiler. |
+| [`bs-runtime`](crates/bs-runtime) | **Modular runtime**: values, glitch-free reactivity, capabilities, transactional stores, Datalog, autodiff, boundary validators, evaluator, and a **module/package system**. |
+
+### Modular pipeline (`betterscript::modular`)
+
+```rust
+use betterscript::modular::*;
+
+// check on the modular checker
+let res = check_source_modular(src)?;
+
+// execute on the modular `bs-runtime`
+let value = run_source_modular(src, None, vec![])?;
+
+// execute a whole package (`bs.toml`, vendored deps, `std/`, `.bs`/`.bst`)
+let value = run_package_modular("path/to/package")?;
+
+// module graph
+let pkg = load_package("path/to/package")?;
+let graph = build_module_graph(&pkg, &pkg.entry_path())?;
+```
+
+### Module / package system (`bs_runtime::module`)
+
+A package is a directory of `.bs`/`.bst` modules + optional `bs.toml`. See
+[`crates/bs-runtime/README.md`](crates/bs-runtime/README.md) for the full
+resolution rules (`std/` reserved, `./`, `../`, `.bs`/`.bst`, directory `mod.bs`,
+package-name + `[dependencies]` + vendored `packages/`, `N-201`/`N-202`,
+`ModuleResolver`, `ModuleGraph`, `build_module_graph`, `Package::find_root`, …).
+
 ## Quick Start
 
 ```bash
@@ -38,13 +81,19 @@ cargo test
 ./target/release/bs run examples/cli_automation.bs
 ./target/release/bs run examples/security_and_datalog.bs
 
-# Run static checks, security audits, fingerprints, and web builds
+# Post-browser platform (portable .bsc + native render/host)
+./target/release/bs build examples/spatial_studio.bs --emit bsc -o out_bsc
+./target/release/bs run out_bsc/spatial_studio.bsc
+./target/release/bs render examples/spatial_studio.bs -o render_out
+./target/release/bs host examples/spatial_studio.bs --text
+
+# Web compatibility target (HTML/CSS/JS)
+./target/release/bs build examples/spatial_studio.bs --emit web -o out_web
+
+# Checks, audits, fingerprints, tests
 ./target/release/bs check examples/spatial_studio.bs
 ./target/release/bs audit examples/spatial_studio.bs
 ./target/release/bs fingerprint examples/spatial_studio.bs
-./target/release/bs build examples/spatial_studio.bs -o out_spatial
-
-# Format, test, evaluate, and start the REPL
 ./target/release/bs test tests/scripts
 ./target/release/bs fmt --check examples/*.bs tests/scripts/*.bs
 ./target/release/bs eval "120m / 12s"
@@ -56,11 +105,14 @@ cargo test
 
 | Command | Purpose |
 | :--- | :--- |
-| `bs run <file.bs> [args]` | Statically check and execute a BetterScript file |
-| `bs check <file.bs>` | Run all static checkers (types, units, refinements, ownership, flow, a11y, Datalog, sessions) |
-| `bs build <file.bs> [-o dir]` | Compile `component`/`tokens`/`product` definitions into HTML5, CSS, JS, and `manifest.json` |
-| `bs test [path]` | Execute `test` and `property` blocks in `.bs` files |
-| `bs fmt [--check] <file.bs>` | Apply or verify zero-config canonical formatting |
+| `bs run <file.bs\|.bsc\|package> [args]` | Statically check+run `.bs`, run a compiled `.bsc`, or run a package |
+| `bs check <file.bs\|package>...` | Run all static checkers (types, units, refinements, ownership, flow, a11y, Datalog, sessions) |
+| `bs build <file.bs> [-o dir] [--emit bsc\|web\|both\|native]` | Compile to portable `.bsc` (primary path) and/or web compat (`index.html`/`styles.css`/`app.js`) and/or native bundle |
+| `bs render <file.bs\|.bsc> [-o dir]` | Native post-browser render: scene/layout/display list + PPM/ANSI/text artifacts |
+| `bs host <file.bs\|.bsc> [-o dir] [--text\|--ansi]` | Run in a sandboxed post-browser capsule and emit/display a frame |
+| `bs bench [<file.bs>]` | Benchmark `.bsc` size, startup, capsule sharing, hibernation, dirty repaint |
+| `bs test [path]` | Execute `test` and `property` blocks in `.bs` or `.bsc` |
+| `bs fmt [--check] <path>...` | Apply or verify zero-config canonical formatting |
 | `bs fingerprint <file.bs>` | Emit `K1`–`K7` canonical encodings and SHA-256 digests |
 | `bs audit <file.bs>` | Print Authority Map, Sink/Declassification Log, and Boundary Validator Cost Inventory |
 | `bs doc <file.bs>` | Extract `###` doc comments and verify return-unit annotations |
@@ -72,16 +124,21 @@ cargo test
 
 | Path | Description |
 | :--- | :--- |
-| [`Cargo.toml`](Cargo.toml) | Single `betterscript` package; `bs` binary; sources live in `compiler/` + `stdlib/` |
-| [`compiler/`](compiler/) | Rust compiler: lexer, layout, parser, AST, checker (types/units/refinements/ownership/authority/flow), evaluator, canonicalizer, Datalog, autodiff, web codegen, formatter, REPL, CLI |
-| [`stdlib/`](stdlib/) | Recreated standard library (`std/...`), separate from the compiler; compiled in as `crate::stdlib`. See [`stdlib/README.md`](stdlib/README.md) |
-| [`SPEC.md`](SPEC.md) | Unified BetterScript language specification |
-| [`LANGUAGE-REFERENCE.md`](LANGUAGE-REFERENCE.md) | Generated language reference (syntax + standard-library outline) |
-| [`docs/type-system.md`](docs/type-system.md) | Types, 10-dimension units, refinements, ownership, and linearity |
-| [`docs/authority-and-flow.md`](docs/authority-and-flow.md) | Capabilities, handlers, delegation, revocation, and `(C, I)` flow lattice |
-| [`docs/reactivity-and-ui.md`](docs/reactivity-and-ui.md) | Reactive transactions, structured concurrency, components, styles, and A11y checks |
-| [`docs/data-and-protocols.md`](docs/data-and-protocols.md) | Stratified Datalog, session protocols, `@diff` autodiff, CLDR catalogues, `K1`–`K7` |
-| [`examples/`](examples/) | Runnable `.bs` example scripts and component bundle sample |
-| [`tests/`](tests/) | Rust CLI/compiler integration suite (`tests/cli_tests.rs`) and BetterScript test suite (`tests/scripts/language_tests.bs`) |
-| [`diagrams/`](diagrams/) | Architecture diagrams (SVG) |
-| [`brand/`](brand/) | BetterScript visual identity assets (`brand/brand-sheet.html`, SVGs, PNGs) |
+| [`Cargo.toml`](Cargo.toml) | Cargo **workspace**: root `betterscript` package (`bs` CLI + facade) + 7 `bs-*` crates under [`crates/`](crates/) + [`stdlib/`](stdlib/). |
+| [`crates/`](crates/) | Core compiler & runtime crates: `bs-diagnostics`, `bs-units`, [`bs-syntax`](crates/bs-syntax/README.md), `bs-ir`, `bs-check`, `bs-codegen`, [`bs-runtime`](crates/bs-runtime/README.md). |
+| [`compiler/`](compiler/) | `bs` CLI (`main.rs`), library facade (`lib.rs`), package API (`modular.rs`), and interactive REPL (`repl.rs`). See [`compiler/README.md`](compiler/README.md). |
+| [`stdlib/`](stdlib/) | Standard library (`std/...`), compiled via `bs-runtime` and re-exported as `betterscript::stdlib`. See [`stdlib/README.md`](stdlib/README.md). |
+| [`SYNTAX.md`](SYNTAX.md) | Authoritative surface syntax specification (lexis, layout, EBNF, precedence, UI/DSL syntax, honesty tiers). |
+| [`SEMANTICS.md`](SEMANTICS.md) | Normative semantic companion (evaluation model, reactivity, capabilities, flow, Datalog, `@diff`, BS-Core). |
+| [`SPEC.md`](SPEC.md) | Concise BetterScript language design specification. |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Verified crate architecture and compilation pipeline map. |
+| [`docs/type-system.md`](docs/type-system.md) | Types, dimensional units (`ℚ¹²`), refinements, ownership, and linearity. |
+| [`docs/authority-and-flow.md`](docs/authority-and-flow.md) | Capabilities, handlers, delegation, revocation, and `(C, I)` flow lattice. |
+| [`docs/reactivity-and-ui.md`](docs/reactivity-and-ui.md) | Reactive transactions, structured concurrency, components, styles, and A11y checks. |
+| [`docs/data-and-protocols.md`](docs/data-and-protocols.md) | Stratified Datalog, session protocols, `@diff` autodiff, CLDR catalogues, `K1`–`K7`. |
+| [`CHECKER-STATUS.md`](CHECKER-STATUS.md) | Current checker/runtime implementation coverage and known spec gaps. |
+| [`reference/`](reference/README.md) | Specification-level book archive (`BOOK.md`, `LANGUAGE-REFERENCE.md`) and standalone Python conformance kit. |
+| [`examples/`](examples/) | Runnable `.bs` example scripts, component bundle sample, and `examples/packages/hello_app`. |
+| [`tests/`](tests/) | Rust integration suites and BetterScript test suite (`tests/scripts/language_tests.bs`). |
+| [`diagrams/`](diagrams/) | Architecture diagrams (SVG). |
+| [`brand/`](brand/) | BetterScript visual identity assets (`brand/brand-sheet.html`, SVGs, PNGs). |

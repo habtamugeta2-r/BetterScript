@@ -1,0 +1,41 @@
+{
+ "class": "T13",
+ "tag": "run",
+ "verdict": "PASS",
+ "purpose": "governance: decides no guarantee; guards the vocabulary",
+ "attributes": 48,
+ "parameter_keys": 42,
+ "chapters_cited": 23,
+ "failures": [],
+ "promised_deltas": {
+  "attributes": -1,
+  "parameter_keys": -6
+ },
+ "promised_detail": [
+  {
+   "proposal": "P14",
+   "delta_attributes": 0,
+   "delta_parameter_keys": -2,
+   "what": "one freshness relation replaces three staleness mechanisms"
+  },
+  {
+   "proposal": "P15",
+   "delta_attributes": -1,
+   "delta_parameter_keys": 0,
+   "what": "evidence passing replaces explicit effect annotation and reified handlers"
+  },
+  {
+   "proposal": "P16",
+   "delta_attributes": 0,
+   "delta_parameter_keys": -4,
+   "what": "an in-toto-shaped provenance statement replaces four bespoke ledger fields"
+  },
+  {
+   "proposal": "P13",
+   "delta_attributes": 0,
+   "delta_parameter_keys": 0,
+   "what": "flow-sensitive borrow checking deletes an exception clause, not a key"
+  }
+ ],
+ "limits": "counts what the attribute table declares; cannot see a construct added to a chapter without an attribute, cannot judge whether a name is well chosen, and does not apply any proposal's reduction"
+}

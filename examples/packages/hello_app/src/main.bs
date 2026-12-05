@@ -1,0 +1,5 @@
+module hello_app
+
+import { shout } from "./text"
+
+println(shout("modular BetterScript"))

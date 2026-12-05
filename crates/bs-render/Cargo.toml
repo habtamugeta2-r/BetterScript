@@ -1,0 +1,10 @@
+[package]
+name = "bs-render"
+version = "0.1.0"
+edition = "2021"
+description = "BetterScript native post-browser rendering: retained scene graph, own layout, display list, software raster (replaces HTML/CSS/JS output)"
+license = "Apache-2.0"
+
+[dependencies]
+bs-diagnostics = { path = "../bs-diagnostics" }
+bs-syntax = { path = "../bs-syntax" }

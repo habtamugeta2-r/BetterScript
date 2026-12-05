@@ -1,7 +1,7 @@
 # Security, Information Flow, Capability Delegation, Datalog & Autodiff
 # Run with: bs run examples/security_and_datalog.bs
-
 # 1. Information flow & audited declassification
+
 fn publish_summary(token: Secret<str>) -> str uses { Audit }:
     let safe_tag = declassify(token, to: Public, reason: "redacted prefix")
     "Token prefix: {safe_tag}"
@@ -18,10 +18,12 @@ println("Delegated ok: {delegated.use_scoped().is_ok()}")
 root_cap.revoke(child_cap)
 
 # 3. Stratified Datalog transitive support query
+
 rel anchored(parent: str, child: str):
     false
 
 rel supports(a, b) :- anchored(a, b)
+
 rel supports(a, c) :- supports(a, b), anchored(b, c)
 
 anchored.assert("base", "pillar")

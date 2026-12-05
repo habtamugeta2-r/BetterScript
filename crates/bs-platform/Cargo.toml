@@ -1,0 +1,16 @@
+[package]
+name = "bs-platform"
+version = "0.1.0"
+edition = "2021"
+description = "Post-browser multi-capsule execution, content-addressed code store, capability IPC, hibernation, and unified native rendering environment for BetterScript"
+
+[dependencies]
+bs-diagnostics = { path = "../bs-diagnostics" }
+bs-util = { path = "../bs-util" }
+bs-units = { path = "../bs-units" }
+bs-syntax = { path = "../bs-syntax" }
+bs-ir = { path = "../bs-ir" }
+bs-stdlib = { path = "../../stdlib" }
+bs-check = { path = "../bs-check" }
+bs-render = { path = "../bs-render" }
+bs-runtime = { path = "../bs-runtime" }

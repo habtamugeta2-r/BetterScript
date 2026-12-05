@@ -1,0 +1,13 @@
+[package]
+name = "bs-check"
+version = "0.1.0"
+edition = "2021"
+description = "L1-L4 static checker, Hindley-Milner + bidirectional inference, difference-logic refinements, Polonius NLL ownership, information flow, and domain checkers for BetterScript"
+
+[dependencies]
+bs-diagnostics = { path = "../bs-diagnostics" }
+bs-units = { path = "../bs-units" }
+bs-syntax = { path = "../bs-syntax" }
+bs-pkg = { path = "../bs-pkg" }
+bs-ir = { path = "../bs-ir" }
+bs-stdlib = { path = "../../stdlib" }

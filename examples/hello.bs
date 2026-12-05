@@ -1,6 +1,5 @@
 # BetterScript — Hello Scripting World
 # Run with: bs run examples/hello.bs
-
 let language = "BetterScript"
 let year = 2026
 

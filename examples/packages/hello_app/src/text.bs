@@ -1,0 +1,4 @@
+module hello_app/text
+
+export fn shout(s: str) -> str:
+    s.to_upper() + "!"

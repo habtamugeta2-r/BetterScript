@@ -1,0 +1,107 @@
+# Post-Browser Unified Application Showcase
+# Check:  bs check examples/post_browser_workspace.bs
+# Build:  bs build examples/post_browser_workspace.bs --emit bsc -o build/workspace
+# Run:    bs run build/workspace/post_browser_workspace.bsc
+# Test:   bs test examples/post_browser_workspace.bs
+# Render: bs render examples/post_browser_workspace.bs -o render/workspace
+
+module post_browser_workspace
+
+type NonEmpty = str where self.len > 0
+
+struct CapsuleRecord:
+    cid: str
+    title: NonEmpty
+    status: str
+    memory_kb: i64
+
+store capsules: [CapsuleRecord] = []
+
+rel owns(parent: str, child: str):
+    false
+
+rel descendant(a, b) :- owns(a, b)
+
+rel descendant(a, c) :- descendant(a, b), owns(b, c)
+
+fn publish_metric(secret_key: Secret<str>, total: i64) -> str uses { Audit }:
+    let label = declassify(secret_key, to: Public, reason: "telemetry_audit_summary")
+    "audit[{label}]={total}kb"
+
+tokens PlatformPalette:
+    color:
+        bg: "oklch(0.97 0.01 245)"
+        surface: "oklch(1.0 0.0 0)"
+        ink: "oklch(0.20 0.02 250)"
+        accent: "oklch(0.55 0.21 260)"
+        accent_ink: "oklch(0.99 0.0 0)"
+    space:
+        s2: 8px
+        s3: 14px
+    radius:
+        card: 8px
+
+mixin SurfaceCard:
+    bg: $color.surface
+    pad: $space.s3
+    radius: $radius.card
+
+export component PostBrowserConsole(workspace_title: NonEmpty = "BetterScript Post-Browser Host") uses { Audit }:
+    logic:
+        state active_count: i64 = 2
+        state hibernated_count: i64 = 8
+        derived total_capsules: i64 = active_count + hibernated_count
+        derived saved_pct: i64 = (hibernated_count * 100) / total_capsules
+
+        fn hibernate_one():
+            if active_count > 1:
+                active_count = active_count - 1
+                hibernated_count = hibernated_count + 1
+
+        fn wake_one():
+            if hibernated_count > 0:
+                hibernated_count = hibernated_count - 1
+                active_count = active_count + 1
+    view:
+        column.root:
+            row.header:
+                h1.title "{workspace_title}"
+                text "Active: {active_count} / {total_capsules}"
+            box.card:
+                text "Memory Saved via Capsule Hibernation: {saved_pct}%"
+                row.actions gap=8px:
+                    button.primary "Hibernate Idle" on:click=hibernate_one()
+                    button.secondary "Wake Capsule" on:click=wake_one()
+    style using PlatformPalette:
+        .root:
+            bg: $color.bg
+            color: $color.ink
+            pad: $space.s3
+            gap: $space.s2
+        .card:
+            use SurfaceCard()
+        .primary:
+            bg: $color.accent
+            color: $color.accent_ink
+            radius: $radius.card
+            height: 36px
+        .secondary:
+            bg: $color.surface
+            color: $color.ink
+            radius: $radius.card
+            height: 36px
+
+transaction:
+    capsules.insert(CapsuleRecord(cid: "shell", title: "Workspace Shell", status: "active", memory_kb: 1912))
+    capsules.insert(CapsuleRecord(cid: "notes", title: "Offline Notes", status: "hibernated", memory_kb: 18))
+
+owns.assert("shell", "notes")
+owns.assert("notes", "scratch")
+
+let secret_key = Secret("capsule-telemetry")
+println("Post-Browser Console Ready -> {publish_metric(secret_key, 1930)}")
+
+test "post-browser showcase store transaction and dependency query":
+    expect_eq(capsules.len, 2)
+    let tree = query(|c| descendant("shell", c))
+    expect_eq(tree.len, 2)

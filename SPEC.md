@@ -9,7 +9,7 @@
 1. **Clarity:** One symbol, one meaning. `:` opens blocks or separates types/properties; no braces for ordinary blocks; no `var`, `class`, `interface`, `def`, or `function` synonyms.
 2. **One type system:** Logic, data contracts, persistence, wire formats, and UI share one four-layer type system:
    - **L1 (Core):** Bidirectional Hindley–Milner type inference.
-   - **L2 (Dimensions):** Abelian-group dimensional unit checking (`ℚⁿ` over 10 base dimensions).
+   - **L2 (Dimensions):** Abelian-group dimensional unit checking (`ℚ¹²` over 10 physical dimensions + isolated layout `px`/`pct`).
    - **L3 (Refinements):** Quantifier-free difference-logic predicates (`where`) with static proof or bounded runtime boundary validators (`cost:`).
    - **L4 (Authority, Flow, and Protocols):** Capability effect rows (`uses { ... }`), a two-axis `(Confidentiality, Integrity)` lattice, and multiparty `session` projection.
 3. **Explicit mutation:** `let` creates immutable bindings; `let mut` creates local mutable bindings; `state` and `store` are reactive and transactional; `&mut` borrows and `lens` paths are exclusive.
@@ -60,10 +60,10 @@
 - Collections: `[T]` (List), `[K: V]` (Map), `Set<T>`, `table<T by k>`, `Queue<T>`, `Grid<T>`, `Rope<str>`, `vec2<U>`, `vec3<U>`, `vec4<U>`, `quat`, `mat3`, `mat4`.
 - Built-in enums: `Option<T>` (`Some(T)` | `None`), `Result<T, E>` (`Ok(T)` | `Err(E)`).
 
-### 4.2 Dimensional Units (`L, M, T, I, Θ, N, J, B, A, C`)
-- Base canonical units: `m`, `kg`, `s`, `A`, `K`, `mol`, `cd`, `byte`, `rad`, plus currency (`usd`, `eur`, ...).
+### 4.2 Dimensional Units (`L, M, T, I, Θ, N, J, B, A, C` + Layout `px, pct`)
+- Base canonical units: `m`, `kg`, `s`, `A`, `K`, `mol`, `cd`, `byte`, `rad`, plus currency (`usd`, `eur`, ...), and isolated layout units (`px`, `pct`).
 - Derived and prefixed units: `cm`, `mm`, `km`, `in`, `ft`, `yd`, `mi`, `g`, `mg`, `t`, `lb`, `oz`, `ms`, `us`, `ns`, `min`, `h`, `d`, `deg`, `turn`, `grad`, `hz`/`Hz`, `N`, `J`, `Pa`, `W`, `C`, `V`, `kb`/`kib`/`mb`/`mib`/`gb`/`gib`, `px`, `rem`, `vw`, `vh`, `fr`, `%`.
-- Custom units: `unit cm: L = 1/100 m`.
+- Custom derived units: `unit Area = m * m` (custom scaled units like `unit cm = 1/100 m` are aspirational and rejected `U-201` today; built-in scaled units are already provided).
 - `+`, `-`, `%`, and comparisons require matching dimensions (`T-214`); `*`, `/`, `^` compose dimensions; `sin`/`cos`/`tan` require angle (`rad`/`deg`); `sqrt` halves exponents.
 
 ### 4.3 Algebraic Data Types and Derivation
@@ -91,7 +91,7 @@
 ## 5. Authority, Cryptography, and Information Flow
 
 ### 5.1 Capabilities and Handlers
-- Closed capability vocabulary: `Clock`, `Random`, `Net`, `Storage`, `Clipboard`, `Camera`, `Microphone`, `SpatialSensor`, `Haptics`, `Gpu`, `Npu`, `Identity`, `Audit`, `Files` (plus `Fs`), `Process`, `Deploy` (plus `Env`, `Console` for CLI scripting).
+- Closed capability vocabulary (20 capabilities): `Clock`, `Random`, `Net`, `Storage`, `Clipboard`, `Camera`, `Microphone`, `SpatialSensor`, `Haptics`, `Gpu`, `Npu`, `Identity`, `Audit`, `Files`, `Process`, `Deploy`, `Pedersen`, `Console`, `Fs`, `Env`. (`Security` is a stdlib namespace, not a `uses` capability.)
 - Functions declare `uses { ... }` (`E-401` on missing capability); `export fn` requires explicit `uses`.
 - `handle ... with ...:` substitutes capability handlers with **monotonic narrowing** (`E-402` on widening).
 - `.attenuate(...)`, `.delegate(to: did)`, `.revoke(child)` (transitive revocation checked at use `E-403`).
@@ -118,7 +118,7 @@
 
 ## 7. Control Flow and Operators
 
-- Precedence (tightest → loosest): `. () [] ?` → `^` → unary `- not bnot & &mut` → `* / %` → `+ -` → `.. ..=` → `== != < <= > >=` (non-chaining) → `band` → `bxor` → `bor` → `and` → `or` → `??` → `= += -= *= /= ??=` (evaluates to `()`).
+- Precedence (tightest → loosest): `. () [] ?` → `^` → unary `- not bnot & &mut` → `* · / %` → `+ -` → `.. ..=` → `== != < <= > >=` (non-chaining) → `&` → `~` → `|` → `and` → `or` → `??` → `? :` → `= += -= *= /= ??=` (evaluates to `()`).
 - Expression-oriented `if ... then ... else ...`, block `if`/`else if`/`else`, `if let`, `match`/`case`/`when`/`default`, `for`, `for await`, `while`, `while let`, `loop`, labeled blocks (`label:`), `break`, `continue`, `return`, `?`, `??`, `panic(...)`.
 
 ---

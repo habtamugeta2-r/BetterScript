@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Scaffold a new BetterScript example file with a standard header.
+# Usage: ./scripts/new-example <name>
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+NAME="${1:-}"
+[[ -n "$NAME" ]] || { echo "usage: ./scripts/new-example <name>"; exit 2; }
+
+FILE="examples/${NAME}.bs"
+[[ -e "$FILE" ]] && { echo "error: $FILE already exists"; exit 1; }
+
+cat > "$FILE" <<EOF
+# BetterScript example: ${NAME}
+# Run with: bs run examples/${NAME}.bs
+# Check with: bs check examples/${NAME}.bs
+# Build with: bs build examples/${NAME}.bs -o build/${NAME}
+
+module ${NAME}
+
+fn main() uses { Console }:
+    println("Hello from ${NAME}!")
+
+test ${NAME}_smoke:
+    expect_eq(1 + 1, 2)
+EOF
+
+echo "created $FILE"
+echo "  run:   bs run $FILE"
+echo "  check: bs check $FILE"
+echo "  build: bs build $FILE -o build/${NAME}"

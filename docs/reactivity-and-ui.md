@@ -11,8 +11,8 @@ BetterScript unifies push-pull transactional reactivity, structured async tasks,
 
 ## 2. Structured Concurrency
 
-- `async fn`, `start(expr)` (spawns a structured `Task<T>`), `await`, `cancel(task)`, and `for await item in stream:` over `Stream<T>`.
-- Sibling tasks remain lexically scoped so background work does not leak outliving handles.
+- `async fn`, `start(expr)` (`Task<T>`), `await`, and `for await item in stream:` over `Stream<T>` parse and type-check statically.
+- At runtime in the current tree-walking evaluator, `start` / `await` / `Stream<T>` execute eagerly; preemptive task scheduling and `cancel(task)` are not yet implemented (see `CHECKER-STATUS.md` and `SEMANTICS.md`).
 
 ## 3. Semantic Components, Styling, and Accessibility
 
@@ -24,4 +24,4 @@ BetterScript unifies push-pull transactional reactivity, structured async tasks,
 bs build examples/spatial_studio.bs -o out_dir
 ```
 
-- **Static accessibility and keying verification:** Checks view trees for missing accessible labels (`A-101`), heading hierarchy (`A-102`), image alternative text (`A-103`), clickable non-interactive elements, focus indicators, landmark structure, and explicit `key=` values in reactive loops (`V-301`).
+- **Static accessibility and keying verification:** Checks view trees for missing accessible labels (`A-101`, `A-102`), image alternative text (`A-103`), heading hierarchy (`A-104`), nested interactive elements (`A-105`), form/radio `fieldset` grouping (`A-106`), focus order deviations (`A-107`), `dialog` focus rules (`A-108`), accessible 3D `surface` exposure (`A-109`), static `oklch` contrast ratios (`A-110`), sanitized `markup` (`A-111`), keyboard paths on interactive spatial elements (`A-112`), landmark labels (`A-201`), reduced-motion style variants (`A-203`), and explicit `key=` values in reactive loops (`V-301`).

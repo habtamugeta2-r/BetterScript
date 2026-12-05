@@ -1,0 +1,38 @@
+# Typestate transitions in BetterScript
+# A Document moves through states: Draft -> Review -> Published
+# Calling a method in the wrong state is a runtime error (T-281).
+# Run with: bs run examples/typestate_document.bs
+@state(Draft, Review, Published)
+struct Document:
+    title: str
+    content: str
+
+fn create(title: str) -> Document:
+    Document(title: title, content: "")
+
+impl Document:
+    @requires(Draft)
+    @transitions(to: Review)
+    fn submit(self: &mut Self):
+        let _ = ()
+
+    @requires(Review)
+    @transitions(to: Published)
+    fn publish(self: &mut Self):
+        let _ = ()
+
+    @requires(Published)
+    fn archive(self: &mut Self):
+        println("Archiving published document: {self.title}")
+
+let mut d = create("BetterScript Spec")
+println("Created: {d}")
+
+d.submit()
+println("After submit: {d}")
+
+d.publish()
+println("After publish: {d}")
+
+d.archive()
+println("Done: {d}")

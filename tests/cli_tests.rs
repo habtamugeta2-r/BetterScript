@@ -202,13 +202,13 @@ fn test_k1_k7_canonical_fingerprint_order_invariant() {
     let fa = compute_contract_fingerprints(&a);
     let fb = compute_contract_fingerprints(&b);
     assert_eq!(fa[0].canonical, fb[0].canonical);
-    assert_eq!(fa[0].sha256, fb[0].sha256);
+    assert_eq!(fa[0].sha256_full, fb[0].sha256_full);
 
     let ty_src = "fn f(d: m/s): ()\n";
     let p = Parser::parse_source(ty_src).unwrap();
     if let betterscript::ast::ItemKind::Fn(f) = &p.items[0].kind {
         let c = canonical_type(f.params[0].ty.as_ref().unwrap());
-        assert_eq!(c, "quantity(m/s;1;scalar)");
+        assert_eq!(c, "quantity(length/time;1;scalar)");
     }
 }
 
@@ -263,6 +263,31 @@ g(4m)
 }
 
 #[test]
+fn test_datalog_query_output_correctness() {
+    let src = r#"
+rel anchored(parent: str, child: str):
+    false
+rel supports(a, b) :- anchored(a, b)
+rel supports(a, c) :- supports(a, b), anchored(b, c)
+anchored.assert("base", "pillar")
+anchored.assert("pillar", "beam")
+anchored.assert("beam", "roof")
+let xs = query(|x| supports("base", x))
+xs
+"#;
+    let v = run_source(src, None, vec![]).unwrap();
+    let got = v.display_repr();
+    // transitive closure: every node reachable from "base"
+    assert!(got.contains("pillar"), "got {got}");
+    assert!(got.contains("beam"), "got {got}");
+    assert!(got.contains("roof"), "got {got}");
+    assert!(
+        !got.contains("base"),
+        "base is not reachable from itself: {got}"
+    );
+}
+
+#[test]
 fn test_web_build_from_spatial_studio() {
     let src = std::fs::read_to_string("examples/spatial_studio.bs").unwrap();
     let prog = Parser::parse_source(&src).unwrap();
@@ -275,7 +300,9 @@ fn test_web_build_from_spatial_studio() {
 
     let out_dir = std::env::temp_dir().join("bs_test_build_spatial");
     let _ = std::fs::remove_dir_all(&out_dir);
-    let written = build_web_bundle(&prog, &out_dir).unwrap();
+    let written = build_web_bundle(&prog, &res, &src)
+        .write_to_dir(&out_dir)
+        .unwrap();
     assert_eq!(written.len(), 4);
     let html = std::fs::read_to_string(out_dir.join("index.html")).unwrap();
     assert!(html.contains("Orbital Studio"));
@@ -403,4 +430,311 @@ transaction:
 "#;
     let val = run_source(src, None, vec![]).unwrap();
     assert_eq!(val, Value::Tuple(vec![Value::Int(30), Value::Int(1)]));
+}
+
+#[test]
+fn test_std_named_and_namespace_imports_typecheck_and_run() {
+    let ok_src = r#"import { trim, to_upper as up } from "std/str"
+import m from "std/math"
+
+let s = up(trim("  hello  "))
+let pi_val: f64 = m.pi
+let root: m = m.sqrt(4m^2)
+(s, pi_val > 3.1, root)
+"#;
+    let val = run_source(ok_src, None, vec![]).unwrap();
+    assert_eq!(
+        val,
+        Value::Tuple(vec![
+            Value::Str("HELLO".to_string()),
+            Value::Bool(true),
+            Value::Quantity {
+                val: 2.0,
+                unit: betterscript::units::Unit::base(0, 1.0, "m"),
+            }
+        ])
+    );
+
+    let bad_arg = r#"import { trim } from "std/str"
+let bad = trim(123)
+bad
+"#;
+    let res = check_source(bad_arg, None).unwrap();
+    assert!(
+        res.diagnostics.errors().iter().any(|d| d.code == "T-214"),
+        "expected T-214 on bad std named import arg, got {:?}",
+        res.diagnostics.errors()
+    );
+
+    let bad_cap = r#"import clk from "std/clock"
+fn pure_bad() -> i64:
+    clk.now_ms()
+"#;
+    let res = check_source(bad_cap, None).unwrap();
+    assert!(
+        res.diagnostics.errors().iter().any(|d| d.code == "E-401"),
+        "expected E-401 on aliased std/clock call inside pure fn, got {:?}",
+        res.diagnostics.errors()
+    );
+}
+
+#[test]
+fn test_enum_impl_trait_method_and_effects() {
+    let ok_src = r#"trait Describe:
+    fn tag(self: &Self) -> str
+
+enum Mode:
+    Fast
+    Safe
+
+impl Describe for Mode:
+    fn tag(self: &Self) -> str:
+        "trait"
+
+impl Mode:
+    fn tag(self: &Self) -> str:
+        "inherent"
+    fn add_tag(self: &Self, suffix: str) -> str:
+        "mode:{suffix}"
+
+let m = Mode.Fast
+(m.tag(), m.add_tag("ok"))
+"#;
+    let val = run_source(ok_src, None, vec![]).unwrap();
+    assert_eq!(
+        val,
+        Value::Tuple(vec![
+            Value::Str("inherent".to_string()),
+            Value::Str("mode:ok".to_string())
+        ])
+    );
+
+    let bad_arity = r#"enum Mode:
+    Fast
+
+impl Mode:
+    fn add_tag(self: &Self, suffix: str) -> str:
+        suffix
+
+let m = Mode.Fast
+m.add_tag()
+"#;
+    let res = check_source(bad_arity, None).unwrap();
+    assert!(
+        res.diagnostics.errors().iter().any(|d| d.code == "T-214"),
+        "expected T-214 on enum method arity mismatch, got {:?}",
+        res.diagnostics.errors()
+    );
+
+    let bad_cap = r#"struct Client:
+    host: str
+
+impl Client:
+    fn ping(self: &Self) uses { Net } -> str:
+        self.host
+
+fn pure_fn(c: &Client) -> str:
+    c.ping()
+"#;
+    let res = check_source(bad_cap, None).unwrap();
+    assert!(
+        res.diagnostics.errors().iter().any(|d| d.code == "E-401"),
+        "expected E-401 on impl method needing Net, got {:?}",
+        res.diagnostics.errors()
+    );
+}
+
+#[test]
+fn test_rational_quantity_pow_unit_checking() {
+    let ok_src = r#"
+let cube: m^3 = (2m)^3 + 1m^3
+let inv = (2s)^(-1) + (1.0 / 2s)
+let root: m = (27m^3)^(1.0 / 3.0) + 1m
+(cube == 9m^3, inv == (1 / 1s), root == 4m)
+"#;
+    let val = run_source(ok_src, None, vec![]).unwrap();
+    assert_eq!(
+        val,
+        Value::Tuple(vec![
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(true)
+        ])
+    );
+
+    let bad_dim = r#"
+let x: m^2 = (2m)^3
+x
+"#;
+    let res = check_source(bad_dim, None).unwrap();
+    assert!(
+        res.diagnostics.errors().iter().any(|d| d.code == "T-214"),
+        "expected T-214 on (2m)^3 assigned to m^2, got {:?}",
+        res.diagnostics.errors()
+    );
+
+    let non_const = r#"
+let n = 2
+let bad = (2m)^n
+bad
+"#;
+    let res = check_source(non_const, None).unwrap();
+    assert!(
+        res.diagnostics.errors().iter().any(|d| d.code == "T-214"),
+        "expected T-214 on non-constant quantity exponent, got {:?}",
+        res.diagnostics.errors()
+    );
+}
+
+#[test]
+fn test_datalog_query_empty_args_returns_all() {
+    let src = r#"
+rel edge(a: str, b: str)
+edge.assert("a", "b")
+edge.assert("c", "d")
+edge.query([])
+"#;
+    let val = run_source(src, None, vec![]).unwrap();
+    match val {
+        Value::List(rows) => assert_eq!(rows.borrow().len(), 2),
+        other => panic!("expected List, got {}", other.display_repr()),
+    }
+}
+
+#[test]
+fn test_cli_package_run_check_and_bst_fmt() {
+    let bin = env!("CARGO_BIN_EXE_bs");
+    let pkg = std::path::Path::new("examples/packages/hello_app");
+
+    let check_out = std::process::Command::new(bin)
+        .args(["check"])
+        .arg(pkg)
+        .output()
+        .expect("run bs check hello_app");
+    assert!(
+        check_out.status.success(),
+        "bs check failed: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+
+    let run_out = std::process::Command::new(bin)
+        .args(["run"])
+        .arg(pkg)
+        .output()
+        .expect("run bs run hello_app");
+    assert!(
+        run_out.status.success(),
+        "bs run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run_out.stdout);
+    assert!(
+        stdout.contains("MODULAR BETTERSCRIPT!"),
+        "expected package greeting in stdout, got: {stdout}"
+    );
+
+    let tmp_dir = std::env::temp_dir().join("bs_cli_bst_fmt_test");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let bst = tmp_dir.join("tokens.bst");
+    std::fs::write(
+        &bst,
+        "tokens Theme:\n    color:\n        accent: \"#2563eb\"\n",
+    )
+    .unwrap();
+    let fmt_out = std::process::Command::new(bin)
+        .args(["fmt", "--check"])
+        .arg(&tmp_dir)
+        .output()
+        .expect("run bs fmt --check dir");
+    assert!(
+        fmt_out.status.success(),
+        "bs fmt --check .bst failed: {}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+}
+
+#[test]
+fn test_cli_bsc_build_run_test_render_and_bench() {
+    let bin = env!("CARGO_BIN_EXE_bs");
+    let out_dir = std::env::temp_dir().join("bs_cli_post_browser_bsc_test");
+    let _ = std::fs::remove_dir_all(&out_dir);
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // 1. Pure post-browser build (--emit bsc) emits .bsc + manifest only (zero HTML/CSS/JS).
+    let build_out = std::process::Command::new(bin)
+        .args([
+            "build",
+            "examples/post_browser_workspace.bs",
+            "--emit",
+            "bsc",
+            "-o",
+        ])
+        .arg(&out_dir)
+        .output()
+        .expect("run bs build --emit bsc");
+    assert!(
+        build_out.status.success(),
+        "bs build --emit bsc failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    let bsc_path = out_dir.join("post_browser_workspace.bsc");
+    assert!(bsc_path.is_file(), "expected .bsc artifact");
+    assert!(out_dir.join("manifest.json").is_file());
+    assert!(!out_dir.join("index.html").exists());
+    assert!(!out_dir.join("styles.css").exists());
+    assert!(!out_dir.join("app.js").exists());
+
+    // 2. Direct execution from serialized .bsc binary unit.
+    let run_out = std::process::Command::new(bin)
+        .args(["run"])
+        .arg(&bsc_path)
+        .output()
+        .expect("run bs run .bsc");
+    assert!(
+        run_out.status.success(),
+        "bs run .bsc failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let run_stdout = String::from_utf8_lossy(&run_out.stdout);
+    assert!(
+        run_stdout.contains("audit[capsule-telemetry]=1930kb"),
+        "unexpected .bsc run stdout: {run_stdout}"
+    );
+
+    // 3. Direct test execution from .bsc binary unit.
+    let test_out = std::process::Command::new(bin)
+        .args(["test"])
+        .arg(&bsc_path)
+        .output()
+        .expect("run bs test .bsc");
+    assert!(
+        test_out.status.success(),
+        "bs test .bsc failed: {}\n{}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&test_out.stdout).contains("1 passed, 0 failed"));
+
+    // 4. Live VM-driven native render directly from .bsc unit.
+    let render_dir = out_dir.join("render");
+    let render_out = std::process::Command::new(bin)
+        .args(["render"])
+        .arg(&bsc_path)
+        .args(["-o"])
+        .arg(&render_dir)
+        .output()
+        .expect("run bs render .bsc");
+    assert!(
+        render_out.status.success(),
+        "bs render .bsc failed: {}",
+        String::from_utf8_lossy(&render_out.stderr)
+    );
+    let txt = std::fs::read_to_string(render_dir.join("frame.txt")).unwrap();
+    assert!(
+        txt.contains("80%"),
+        "expected derived reactive percentage rendered from .bsc VM, got:\n{txt}"
+    );
+    assert!(render_dir.join("frame.ppm").is_file());
+
+    let _ = std::fs::remove_dir_all(&out_dir);
 }

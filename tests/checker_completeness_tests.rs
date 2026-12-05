@@ -60,7 +60,8 @@ fn caller():
 "#;
     let d = diagnostics(src);
     assert!(
-        d.iter().any(|m| m.contains("call expects 2 argument(s), found 1")),
+        d.iter()
+            .any(|m| m.contains("call expects 2 argument(s), found 1")),
         "{:?}",
         d
     );
@@ -102,7 +103,9 @@ fn undefined_variables_are_reported() {
 fn capability_vocabulary_is_closed() {
     let src = "fn f() uses { Random, TotallyMadeUp }:\n    1\n";
     let d = diagnostics(src);
-    assert!(d.iter().any(|m| m.starts_with("E-405:") && m.contains("TotallyMadeUp")));
+    assert!(d
+        .iter()
+        .any(|m| m.starts_with("E-405:") && m.contains("TotallyMadeUp")));
     // The 16 nominal capabilities are still accepted.
     let ok = "fn f() uses { Clock, Random, Net, Storage, Clipboard, Camera, Microphone, SpatialSensor, Haptics, Gpu, Npu, Identity, Audit, Files, Process, Deploy }:\n    1\n";
     assert!(!codes(ok).iter().any(|c| c == "E-405"));
@@ -120,10 +123,7 @@ fn bad_assign(s: Secret<i64>):
 "#;
     let d = diagnostics(src);
     assert!(
-        d.iter()
-            .filter(|m| m.starts_with("F-501:"))
-            .count()
-            >= 2,
+        d.iter().filter(|m| m.starts_with("F-501:")).count() >= 2,
         "{:?}",
         d
     );
@@ -231,7 +231,12 @@ struct S:
 "#;
     let codes = codes(src);
     for expected in ["O-313", "O-314", "O-315", "O-311", "O-316"] {
-        assert!(codes.iter().any(|c| c == expected), "missing {}: {:?}", expected, codes);
+        assert!(
+            codes.iter().any(|c| c == expected),
+            "missing {}: {:?}",
+            expected,
+            codes
+        );
     }
 }
 
@@ -243,7 +248,11 @@ struct S:
     token: Secret<str>
 "#;
     let codes = codes(src);
-    assert!(codes.iter().any(|c| c == "O-312"), "missing O-312: {:?}", codes);
+    assert!(
+        codes.iter().any(|c| c == "O-312"),
+        "missing O-312: {:?}",
+        codes
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@ use crate::value::Value;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
-const VERSION: &str = "1.0.0";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const BANNER: &str = "\
 \x1b[1;34m╔══════════════════════════════════════════════════════╗\x1b[0m
@@ -164,9 +164,9 @@ fn print_repl_help() {
 fn print_env(rt: &Runtime) {
     let env = rt.global.borrow();
     let mut entries: Vec<(&String, &crate::value::Binding)> = env
-        .vars
+        .bindings
         .iter()
-        .filter(|(_, b)| !matches!(b.value, Value::NativeFn { .. } | Value::Module(_)))
+        .filter(|(_, b)| !matches!(b.val, Value::NativeFn { .. } | Value::Module(_)))
         .collect();
     entries.sort_by_key(|(k, _)| *k);
     if entries.is_empty() {
@@ -180,8 +180,8 @@ fn print_env(rt: &Runtime) {
                 state_marker,
                 mut_marker,
                 name,
-                b.value.type_name(),
-                truncate(&b.value.display_repr(), 60)
+                b.val.type_name(),
+                truncate(&b.val.display_repr(), 60)
             );
         }
     }
@@ -190,12 +190,12 @@ fn print_env(rt: &Runtime) {
 fn print_state(rt: &Runtime) {
     let env = rt.global.borrow();
     let mut any = false;
-    for (k, b) in &env.vars {
+    for (k, b) in &env.bindings {
         if b.is_state {
             println!(
                 "  \x1b[1;35mstate\x1b[0m \x1b[1m{}\x1b[0m = {}",
                 k,
-                b.value.display_repr()
+                b.val.display_repr()
             );
             any = true;
         }
@@ -232,19 +232,29 @@ fn run_check(src: &str) {
                 println!("  \x1b[1;32m✓\x1b[0m  0 diagnostics");
             } else {
                 for d in &res.diagnostics.items {
-                    eprint!("{}", d.render(Some(src)));
+                    eprint!("{}", d.render(Some(src), true));
                 }
                 println!("  {}", res.diagnostics.summary());
             }
         }
-        Err(e) => eprint!("{}", e.render(Some(src))),
+        Err(e) => eprint!("{}", e.render(Some(src), true)),
     }
 }
 
-fn run_type_query(rt: &mut Runtime, expr_src: &str) {
-    match Parser::parse_source(expr_src).and_then(|p| rt.eval_program(&p, false)) {
-        Ok(v) => println!("  \x1b[1;36m{}\x1b[0m", v.type_name()),
-        Err(e) => eprint!("{}", e.render(Some(expr_src))),
+fn run_type_query(_rt: &mut Runtime, expr_src: &str) {
+    let wrapped = format!("let __type_query = {expr_src}\n");
+    match Parser::parse_source(&wrapped) {
+        Ok(prog) => {
+            let check = check_program(&prog);
+            if let Some(ty) = check.types.expr_types.values().last() {
+                println!("  \x1b[1;36m{}\x1b[0m", ty);
+            } else if let Some(err) = check.diagnostics.errors().first() {
+                eprint!("{}", err.render(Some(&wrapped), true));
+            } else {
+                println!("  \x1b[1;36m()\x1b[0m");
+            }
+        }
+        Err(e) => eprint!("{}", e.render(Some(expr_src), true)),
     }
 }
 
@@ -252,10 +262,10 @@ fn load_file(rt: &mut Runtime, path: &str) {
     match std::fs::read_to_string(path) {
         Err(e) => eprintln!("\x1b[1;31merror:\x1b[0m cannot read '{}': {}", path, e),
         Ok(src) => match Parser::parse_source(&src) {
-            Err(e) => eprint!("{}", e.render(Some(&src))),
+            Err(e) => eprint!("{}", e.render(Some(&src), true)),
             Ok(prog) => match rt.eval_program(&prog, false) {
                 Ok(_) => println!("  \x1b[1;32m✓\x1b[0m  loaded '{}'", path),
-                Err(e) => eprint!("{}", e.render(Some(&src))),
+                Err(e) => eprint!("{}", e.render(Some(&src), true)),
             },
         },
     }
@@ -266,9 +276,9 @@ fn eval_repl_buf(rt: &mut Runtime, src: &str) {
         Ok(prog) => match rt.eval_program(&prog, false) {
             Ok(Value::UnitLit) => {}
             Ok(v) => println!("\x1b[1;32m=\x1b[0m {}", v.display_repr()),
-            Err(e) => eprint!("{}", e.render(Some(src))),
+            Err(e) => eprint!("{}", e.render(Some(src), true)),
         },
-        Err(e) => eprint!("{}", e.render(Some(src))),
+        Err(e) => eprint!("{}", e.render(Some(src), true)),
     }
 }
 

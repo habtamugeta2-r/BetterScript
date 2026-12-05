@@ -1,0 +1,8 @@
+[package]
+name = "bs-units"
+version = "0.1.0"
+edition = "2021"
+description = "Rational SI dimension algebra, layout units, currency checks, and Decimal arithmetic for BetterScript"
+
+[dependencies]
+bs-diagnostics = { path = "../bs-diagnostics" }

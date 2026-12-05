@@ -1,0 +1,62 @@
+{
+ "note": "T7 corpus. Each entry is a structural description in the notation of Chapter 37 section 37.2, encoded as JSON. 'same_as' pairs must canonicalise identically (they are the same contract); 'differs_from' pairs must not.",
+ "types": [
+  {"id": "block_a",
+   "kind": "record", "name": "Block",
+   "fields": [
+     {"name": "id", "presence": "required", "type": {"kind": "uid", "of": "Block"}},
+     {"name": "anchor", "presence": "optional", "type": {"kind": "option", "of": {"kind": "uid", "of": "Block"}}},
+     {"name": "name", "presence": "required", "type": {"kind": "str", "refine": "NonEmpty"}},
+     {"name": "position", "presence": "required", "type": {"kind": "quantity", "unit": "m", "dims": "vec3"}},
+     {"name": "scale", "presence": "required", "default": "1.0m",
+      "type": {"kind": "quantity", "unit": "m", "refine": "0.2..=3.0"}}
+   ]},
+  {"id": "block_b",
+   "kind": "record", "name": "Block",
+   "fields": [
+     {"name": "scale", "presence": "required", "default": "1.0m",
+      "type": {"kind": "quantity", "unit": "m", "refine": "0.2..=3.0"}},
+     {"name": "position", "presence": "required", "type": {"kind": "quantity", "unit": "m", "dims": "vec3"}},
+     {"name": "name", "presence": "required", "type": {"kind": "str", "refine": "NonEmpty"}},
+     {"name": "anchor", "presence": "optional", "type": {"kind": "option", "of": {"kind": "uid", "of": "Block"}}},
+     {"name": "id", "presence": "required", "type": {"kind": "uid", "of": "Block"}}
+   ]},
+
+  {"id": "unit_slash",  "kind": "quantity", "unit": "m/s", "dims": "scalar"},
+  {"id": "unit_middot", "kind": "quantity", "unit": "m·s⁻¹", "dims": "scalar"},
+  {"id": "unit_cm",     "kind": "quantity", "unit": "cm", "dims": "scalar"},
+
+  {"id": "empty_row_a", "kind": "row", "effects": []},
+  {"id": "empty_row_b", "kind": "row", "effects": []},
+
+  {"id": "grant_a", "kind": "record", "name": "Grant",
+   "fields": [
+     {"name": "grantee", "presence": "required",
+      "type": {"kind": "pinned", "did": "did:key:z6MkA", "checkpoint": 7}},
+     {"name": "role", "presence": "required", "type": {"kind": "enum", "variants": ["Owner", "Editor"]}}
+   ]},
+  {"id": "grant_b", "kind": "record", "name": "Grant",
+   "fields": [
+     {"name": "role", "presence": "required", "type": {"kind": "enum", "variants": ["Editor", "Owner"]}},
+     {"name": "grantee", "presence": "required",
+      "type": {"kind": "pinned", "did": "did:key:z6MkA", "checkpoint": 7}}
+   ]},
+  {"id": "grant_rotated", "kind": "record", "name": "Grant",
+   "fields": [
+     {"name": "grantee", "presence": "required",
+      "type": {"kind": "pinned", "did": "did:key:z6MkA", "checkpoint": 8}},
+     {"name": "role", "presence": "required", "type": {"kind": "enum", "variants": ["Owner", "Editor"]}}
+   ]},
+
+  {"id": "sealed_a", "kind": "record", "name": "Sealed",
+   "fields": [{"name": "body", "presence": "required", "type": {"kind": "bytes", "max": 4096}}]},
+  {"id": "sealed_b", "kind": "record", "name": "Sealed",
+   "fields": [{"name": "body", "presence": "required", "type": {"kind": "bytes", "max": 8192}}]}
+ ],
+ "expect": {
+  "same_as": [["block_a", "block_b"], ["unit_slash", "unit_middot"],
+              ["empty_row_a", "empty_row_b"], ["grant_a", "grant_b"]],
+  "differs_from": [["unit_middot", "unit_cm"], ["grant_a", "grant_rotated"],
+                   ["block_a", "sealed_a"], ["sealed_a", "sealed_b"]]
+ }
+}

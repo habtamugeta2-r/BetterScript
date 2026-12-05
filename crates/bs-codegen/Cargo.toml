@@ -1,0 +1,13 @@
+[package]
+name = "bs-codegen"
+version = "0.1.0"
+edition = "2021"
+description = "Normative K1-K7 canonicalizer, SHA-256 fingerprints, proof-carrying package manifest, and reactive Web app compiler for BetterScript"
+
+[dependencies]
+bs-diagnostics = { path = "../bs-diagnostics" }
+bs-units = { path = "../bs-units" }
+bs-syntax = { path = "../bs-syntax" }
+bs-ir = { path = "../bs-ir" }
+bs-check = { path = "../bs-check" }
+bs-util = { path = "../bs-util" }

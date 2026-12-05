@@ -65,3 +65,26 @@ test "reactive state, derived, and transaction":
 test "capability handling with mock":
     handle Clock with ["now_ms": || 4242]:
         expect_eq(Clock.now_ms(), 4242)
+
+type SmallLen = m where self > 0m and self <= 5m
+
+test "rational units, refinements, and capability combinators":
+    let r = 2m^(1/2)
+    expect_eq(r * r, 4m)
+    let ok_len: SmallLen = 3m
+    expect_eq(ok_len, 3m)
+    expect_validation_error:
+        let bad_len: SmallLen = 9m
+    let _w = Clipboard.write("hello")
+    expect_eq(Clipboard.read(), Ok("hello"))
+    expect(Pedersen.seal("val").starts_with("commit:"))
+    handle Storage with Storage.scoped(["./data"]):
+        expect(Storage.write("./data/ok.json", "ok").is_ok())
+
+test "datalog empty query and rational quantity powers":
+    rel edge(src: str, dst: str)
+    edge.assert("n1", "n2")
+    edge.assert("n2", "n3")
+    expect_eq(edge.query([]).len, 2)
+    expect_eq((2m)^3, 8m^3)
+    expect_eq((27m^3)^(1.0 / 3.0), 3m)

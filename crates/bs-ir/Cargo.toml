@@ -1,0 +1,11 @@
+[package]
+name = "bs-ir"
+version = "0.1.0"
+edition = "2021"
+description = "BS-Core formal calculus, desugaring, typed Core IR, CFG IR, Reactive/Session/Placement IRs for BetterScript"
+
+[dependencies]
+bs-diagnostics = { path = "../bs-diagnostics" }
+bs-units = { path = "../bs-units" }
+bs-syntax = { path = "../bs-syntax" }
+bs-util = { path = "../bs-util" }

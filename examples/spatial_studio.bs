@@ -7,6 +7,7 @@
 module spatial_studio
 
 type Scale = m where 0.2m <= self and self <= 3.0m
+
 type NonEmpty = str where self.len > 0
 
 @derive(Eq, Debug)
@@ -83,7 +84,7 @@ export component SpatialStudio(project_name: NonEmpty = "Orbital Studio") uses {
 export product SpatialStudioProduct:
     client:
         entry: SpatialStudio
-        offline: cached
+        offline: "cached"
     delivery:
-        integrity: signed
-        updates: atomic
+        integrity: "signed"
+        updates: "atomic"

@@ -1,0 +1,5 @@
+[package]
+name = "bs-util"
+version = "0.1.0"
+edition = "2021"
+description = "Dependency-free SHA-256 hashing, deterministic directory checksums, and canonical JSON utilities for BetterScript"

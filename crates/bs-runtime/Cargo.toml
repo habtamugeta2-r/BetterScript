@@ -1,0 +1,14 @@
+[package]
+name = "bs-runtime"
+version = "0.1.0"
+edition = "2021"
+description = "Modular BetterScript runtime: topological glitch-free reactivity, fuel-metered boundary validators, stratified Datalog, autodiff, structured concurrency, stdlib, and evaluator"
+
+[dependencies]
+bs-diagnostics = { path = "../bs-diagnostics" }
+bs-units = { path = "../bs-units" }
+bs-syntax = { path = "../bs-syntax" }
+bs-util = { path = "../bs-util" }
+bs-pkg = { path = "../bs-pkg" }
+bs-ir = { path = "../bs-ir" }
+bs-stdlib = { path = "../../stdlib" }

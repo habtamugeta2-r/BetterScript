@@ -1,0 +1,12 @@
+[package]
+name = "bs-stdlib"
+version = "0.1.0"
+edition = "2021"
+description = "BetterScript standard library (std/...): runtime native modules and shared static signature catalog"
+
+[dependencies]
+bs-diagnostics = { path = "../crates/bs-diagnostics" }
+bs-units = { path = "../crates/bs-units" }
+bs-syntax = { path = "../crates/bs-syntax" }
+bs-ir = { path = "../crates/bs-ir" }
+bs-util = { path = "../crates/bs-util" }

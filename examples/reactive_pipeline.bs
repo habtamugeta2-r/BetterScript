@@ -1,6 +1,5 @@
 # Transactional Reactive Scripting
 # Run with: bs run examples/reactive_pipeline.bs
-
 state width: m = 2m
 state height: m = 3m
 

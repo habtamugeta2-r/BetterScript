@@ -1,3 +1,23 @@
+[workspace]
+resolver = "2"
+# Cargo workspace: root `betterscript` package + layered `bs-*` crates under
+# `crates/` + the `bs-stdlib` standard-library crate (`stdlib/`).
+# `compiler/` is a thin facade; live code is in `crates/`. Only
+# compiler/src/{lib,main,repl,modular}.rs are compiled in `compiler/`.
+members = [
+    "crates/bs-util",
+    "crates/bs-diagnostics",
+    "crates/bs-units",
+    "crates/bs-syntax",
+    "crates/bs-pkg",
+    "crates/bs-ir",
+    "stdlib",
+    "crates/bs-check",
+    "crates/bs-codegen",
+    "crates/bs-render",
+    "crates/bs-runtime",
+    "crates/bs-platform",
+]
 [package]
 name = "betterscript"
 version = "0.1.0"
@@ -12,3 +32,14 @@ path = "compiler/src/lib.rs"
 [[bin]]
 name = "bs"
 path = "compiler/src/main.rs"
+
+[dependencies]
+bs-diagnostics = { path = "crates/bs-diagnostics" }
+bs-units = { path = "crates/bs-units" }
+bs-syntax = { path = "crates/bs-syntax" }
+bs-ir = { path = "crates/bs-ir" }
+bs-check = { path = "crates/bs-check" }
+bs-codegen = { path = "crates/bs-codegen" }
+bs-render = { path = "crates/bs-render" }
+bs-runtime = { path = "crates/bs-runtime" }
+bs-platform = { path = "crates/bs-platform" }

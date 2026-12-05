@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (pinned toolchain + components)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # ---- Rust formatting ----
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      # ---- Clippy (gating: no warnings) ----
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # ---- Full test suite ----
+      - name: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
+
+      - name: cargo build --release
+        run: cargo build --release
+
+      # ---- BetterScript corpus ----
+      - name: Build bs
+        run: cargo build
+
+      - name: bs fmt --check (corpus)
+        run: ./target/debug/bs fmt --check examples/*.bs tests/scripts/*.bs
+
+      - name: bs test (BetterScript suite)
+        run: ./target/debug/bs test tests/scripts
+
+      - name: bs build smoke
+        run: ./target/debug/bs build examples/spatial_studio.bs -o /tmp/bs_out_spatial

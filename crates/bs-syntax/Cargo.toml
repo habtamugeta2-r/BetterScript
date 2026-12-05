@@ -1,0 +1,9 @@
+[package]
+name = "bs-syntax"
+version = "0.1.0"
+edition = "2021"
+description = "Lexical layout engine, A.8/T1 leading-token grammar checker, AST, parser, and canonical AST formatter for BetterScript"
+
+[dependencies]
+bs-diagnostics = { path = "../bs-diagnostics" }
+bs-units = { path = "../bs-units" }

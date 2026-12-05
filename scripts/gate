@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# BetterScript verification gate — mirrors CI and `make gate`.
+# Runs: cargo fmt --check, cargo clippy -D warnings, cargo test,
+#       bs fmt --check, bs test, bs build smoke.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+STRICT=0
+if [[ "${1:-}" == "--strict" ]]; then STRICT=1; fi
+
+fail() { echo "GATE FAILED: $*" >&2; exit 1; }
+
+echo "===== BetterScript Verification Gate ====="
+
+echo "[1/6] cargo fmt --all -- --check"
+cargo fmt --all -- --check || fail "cargo fmt --check"
+
+echo "[2/6] cargo clippy --workspace --all-targets -- -D warnings"
+cargo clippy --workspace --all-targets -- -D warnings || fail "clippy -D warnings"
+
+echo "[3/6] cargo test --workspace --no-fail-fast"
+cargo test --workspace --no-fail-fast || fail "cargo test"
+
+echo "[4/6] cargo build --release"
+cargo build --release || fail "cargo build --release"
+
+echo "[5/6] bs fmt --check (BetterScript corpus)"
+./target/debug/bs fmt --check examples/*.bs tests/scripts/*.bs || fail "bs fmt --check"
+
+echo "[6/6] bs test tests/scripts (BetterScript suite)"
+./target/debug/bs test tests/scripts || fail "bs test"
+
+if [[ "$STRICT" == "1" ]]; then
+  echo "[strict] bs build smoke (spatial_studio)"
+  ./target/debug/bs build examples/spatial_studio.bs -o /tmp/bs_out_spatial || fail "bs build smoke"
+  echo "[strict] bs build --emit bsc smoke"
+  ./target/debug/bs build examples/spatial_studio.bs --emit bsc -o /tmp/bs_out_bsc || fail "bs build bsc smoke"
+fi
+
+echo "===== GATE GREEN ====="

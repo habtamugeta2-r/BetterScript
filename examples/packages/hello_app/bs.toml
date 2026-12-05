@@ -1,0 +1,6 @@
+name = "hello_app"
+version = "0.1.0"
+entry = "main.bs"
+source_dir = "src"
+license = "Apache-2.0"
+description = "Modular BetterScript package example"
